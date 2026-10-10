@@ -13,6 +13,7 @@ pub mod endpoint;
 pub mod enroll;
 pub mod groups;
 pub mod jobs;
+pub mod mount_policy;
 pub mod plan;
 pub mod times;
 pub mod tls;
