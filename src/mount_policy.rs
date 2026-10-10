@@ -2,7 +2,7 @@
 //!
 //! - `soft` returns EIO once `timeo`/`retrans` run out, failing a backup mid-write;
 //!   datastores must be `hard` (the NFS default when neither is given).
-//! - The NFS server this targets hangs on v4; the version is pinned to 3.
+//! - The NFS server this targets hangs on v4; the version is pinned (default 3).
 //! - fstab entries need `x-systemd.automount` and `nofail` so a server reboot
 //!   neither loses the mount nor blocks host boot.
 
@@ -100,9 +100,48 @@ fn opt<'a>(e: &'a MountEntry, key: &str) -> Option<&'a str> {
     })
 }
 
+pub const DEFAULT_NFS_VERSION: &str = "3";
+
+/// `3`, `3.0` and `3.0.0` name the same version.
+fn same_version(a: &str, b: &str) -> bool {
+    let norm = |v: &str| {
+        let mut parts: Vec<&str> = v.trim().split('.').collect();
+        while parts.len() > 1 && parts.last() == Some(&"0") {
+            parts.pop();
+        }
+        parts.join(".")
+    };
+    norm(a) == norm(b)
+}
+
+fn is_nfs(e: &MountEntry) -> bool {
+    matches!(e.fstype.as_str(), "nfs" | "nfs4")
+}
+
+/// Option keys whose values are credentials.
+const SECRET_OPTIONS: &[&str] = &["password", "pass", "credentials", "username", "user"];
+
+/// The entry with credential option values replaced.
+fn redacted(e: &MountEntry) -> MountEntry {
+    let options = e
+        .options
+        .iter()
+        .map(|o| match o.split_once('=') {
+            Some((k, _)) if SECRET_OPTIONS.contains(&k.to_ascii_lowercase().as_str()) => {
+                format!("{k}=<redacted>")
+            }
+            _ => o.clone(),
+        })
+        .collect();
+    MountEntry {
+        options,
+        ..e.clone()
+    }
+}
+
 /// Policy problems for one entry; empty for non-NFS or compliant entries.
-pub fn problems(e: &MountEntry, table: Table) -> Vec<String> {
-    if !matches!(e.fstype.as_str(), "nfs" | "nfs4") {
+pub fn problems(e: &MountEntry, table: Table, version: &str) -> Vec<String> {
+    if !is_nfs(e) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -113,12 +152,17 @@ pub fn problems(e: &MountEntry, table: Table) -> Vec<String> {
         ));
     }
     let vers = opt(e, "vers").or_else(|| opt(e, "nfsvers"));
+    let v4 = version == "4" || version.starts_with("4.");
     match (e.fstype.as_str(), vers) {
-        ("nfs4", _) => out.push(format!("{} is NFSv4; pin vers=3", e.target)),
-        (_, Some("3")) => {}
-        (_, Some(v)) => out.push(format!("{} uses NFS vers={v}; pin vers=3", e.target)),
+        ("nfs4", None) if v4 => {}
+        ("nfs4", None) => out.push(format!("{} is NFSv4; pin vers={version}", e.target)),
+        (_, Some(v)) if same_version(v, version) => {}
+        (_, Some(v)) => out.push(format!(
+            "{} uses NFS vers={v}; pin vers={version}",
+            e.target
+        )),
         (_, None) => out.push(format!(
-            "{} does not pin an NFS version and may negotiate v4; pin vers=3",
+            "{} does not pin an NFS version and may negotiate another; pin vers={version}",
             e.target
         )),
     }
@@ -139,40 +183,45 @@ pub fn problems(e: &MountEntry, table: Table) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountCheck {
     pub path: String,
-    /// Live mount backing `path`, if any.
+    /// Live NFS mount backing `path`, credentials redacted. Absent for non-NFS
+    /// backing (including an autofs trigger not yet mounted).
     pub live: Option<MountEntry>,
-    /// fstab entry for the same mount point, if any.
+    /// fstab NFS entry for the same mount point, credentials redacted.
     pub fstab: Option<MountEntry>,
     pub ok: bool,
     pub problems: Vec<String>,
 }
 
-pub fn check(path: &str, live: &[MountEntry], fstab: &[MountEntry]) -> MountCheck {
-    let live_e = backing(path, live).cloned();
-    let fstab_e = backing(path, fstab).cloned();
-    let nfs = |e: &Option<MountEntry>| {
-        e.as_ref()
-            .is_some_and(|e| matches!(e.fstype.as_str(), "nfs" | "nfs4"))
+pub fn check(path: &str, live: &[MountEntry], fstab: &[MountEntry], version: &str) -> MountCheck {
+    let live_e = backing(path, live).filter(|e| is_nfs(e));
+    let fstab_e = backing(path, fstab).filter(|e| is_nfs(e));
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
     };
-    let mut out = Vec::new();
-    if let Some(e) = &live_e {
-        out.extend(problems(e, Table::Live));
+    if let Some(e) = live_e {
+        problems(e, Table::Live, version)
+            .into_iter()
+            .for_each(&mut push);
     }
-    if let Some(e) = &fstab_e {
-        out.extend(problems(e, Table::Fstab));
+    if let Some(e) = fstab_e {
+        problems(e, Table::Fstab, version)
+            .into_iter()
+            .for_each(&mut push);
     }
-    if nfs(&live_e) && !nfs(&fstab_e) {
-        out.push(format!(
+    if live_e.is_some() && fstab_e.is_none() {
+        push(format!(
             "{path} is on an NFS mount with no fstab entry; it will not return after a reboot"
         ));
     }
-    out.dedup();
     MountCheck {
         path: path.to_string(),
         ok: out.is_empty(),
         problems: out,
-        live: live_e,
-        fstab: fstab_e,
+        live: live_e.map(redacted),
+        fstab: fstab_e.map(redacted),
     }
 }
 
@@ -189,14 +238,14 @@ nas:/mnt/user/pbs /mnt/pbs nfs vers=3,hard,x-systemd.automount,nofail,_netdev 0 
     #[test]
     fn compliant_datastore_mount_passes() {
         let live = parse_table("nas:/mnt/user/pbs /mnt/pbs nfs rw,vers=3,hard,proto=tcp 0 0\n");
-        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB));
+        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB), "3");
         assert!(c.ok, "{:?}", c.problems);
     }
 
     #[test]
     fn soft_mount_is_rejected() {
         let live = parse_table("nas:/pbs /mnt/pbs nfs rw,vers=3,soft,timeo=50 0 0\n");
-        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB));
+        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB), "3");
         assert_eq!(c.problems.len(), 1);
         assert!(c.problems[0].contains("soft-mounted"));
     }
@@ -204,26 +253,29 @@ nas:/mnt/user/pbs /mnt/pbs nfs vers=3,hard,x-systemd.automount,nofail,_netdev 0 
     #[test]
     fn version_must_be_pinned_to_3() {
         let e = |s: &str| parse_table(s).remove(0);
-        assert!(problems(&e("n:/p /m nfs4 rw,hard 0 0"), Table::Live)[0].contains("NFSv4"));
+        assert!(problems(&e("n:/p /m nfs4 rw,hard 0 0"), Table::Live, "3")[0].contains("NFSv4"));
         assert!(
-            problems(&e("n:/p /m nfs rw,nfsvers=4.2 0 0"), Table::Live)[0].contains("vers=4.2")
+            problems(&e("n:/p /m nfs rw,nfsvers=4.2 0 0"), Table::Live, "3")[0]
+                .contains("vers=4.2")
         );
-        assert!(problems(&e("n:/p /m nfs rw,hard 0 0"), Table::Live)[0].contains("does not pin"));
-        assert!(problems(&e("n:/p /m nfs rw,nfsvers=3 0 0"), Table::Live).is_empty());
-        assert!(problems(&e("/dev/sdb1 /m ext4 rw,soft 0 0"), Table::Live).is_empty());
+        assert!(
+            problems(&e("n:/p /m nfs rw,hard 0 0"), Table::Live, "3")[0].contains("does not pin")
+        );
+        assert!(problems(&e("n:/p /m nfs rw,nfsvers=3 0 0"), Table::Live, "3").is_empty());
+        assert!(problems(&e("/dev/sdb1 /m ext4 rw,soft 0 0"), Table::Live, "3").is_empty());
     }
 
     #[test]
     fn fstab_entry_needs_automount_and_nofail() {
         let fstab = parse_table("nas:/pbs /mnt/pbs nfs vers=3,hard 0 0\n");
-        let c = check("/mnt/pbs/store", &[], &fstab);
+        let c = check("/mnt/pbs/store", &[], &fstab, "3");
         assert_eq!(c.problems.len(), 2, "{:?}", c.problems);
     }
 
     #[test]
     fn live_nfs_without_fstab_is_flagged() {
         let live = parse_table("nas:/pbs /mnt/pbs nfs rw,vers=3,hard 0 0\n");
-        let c = check("/mnt/pbs", &live, &[]);
+        let c = check("/mnt/pbs", &live, &[], "3");
         assert!(c.problems[0].contains("no fstab entry"));
     }
 
@@ -241,5 +293,51 @@ nas:/mnt/user/pbs /mnt/pbs nfs vers=3,hard,x-systemd.automount,nofail,_netdev 0 
     fn octal_escapes_are_decoded() {
         let e = parse_table("nas:/my\\040share /mnt/my\\040pbs nfs vers=3 0 0\n").remove(0);
         assert_eq!(e.target, "/mnt/my pbs");
+    }
+
+    #[test]
+    fn version_is_a_parameter_and_3_0_equals_3() {
+        let e = |s: &str| parse_table(s).remove(0);
+        assert!(problems(&e("n:/p /m nfs rw,vers=3.0 0 0"), Table::Live, "3").is_empty());
+        assert!(problems(&e("n:/p /m nfs rw,vers=4.1 0 0"), Table::Live, "4.1").is_empty());
+        assert!(!problems(&e("n:/p /m nfs rw,vers=3 0 0"), Table::Live, "4.1").is_empty());
+        assert!(problems(&e("n:/p /m nfs4 rw,vers=4.2 0 0"), Table::Live, "4.2").is_empty());
+    }
+
+    #[test]
+    fn non_nfs_entries_are_not_echoed_and_credentials_are_redacted() {
+        let fstab =
+            parse_table("//nas/pbs /mnt/pbs cifs username=svc,password=hunter2,vers=3.0 0 0\n");
+        let c = check("/mnt/pbs", &[], &fstab, "3");
+        assert!(c.fstab.is_none() && c.live.is_none());
+        let live = parse_table("nas:/pbs /mnt/pbs nfs rw,vers=3,hard,user=svc,pass=x 0 0\n");
+        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB), "3");
+        let opts = c.live.unwrap().options.join(",");
+        assert!(
+            opts.contains("user=<redacted>") && opts.contains("pass=<redacted>"),
+            "{opts}"
+        );
+        assert!(!opts.contains("svc"));
+    }
+
+    #[test]
+    fn problems_are_fully_deduplicated() {
+        // The same soft-mount message arises from both tables.
+        let live = parse_table("nas:/pbs /mnt/pbs nfs rw,vers=3,soft 0 0\n");
+        let fstab =
+            parse_table("nas:/pbs /mnt/pbs nfs vers=3,soft,x-systemd.automount,nofail 0 0\n");
+        let c = check("/mnt/pbs", &live, &fstab, "3");
+        assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+    }
+
+    #[test]
+    fn autofs_trigger_before_first_use_passes() {
+        let live = parse_table(
+            "/dev/sda1 / ext4 rw 0 0\nsystemd-1 /mnt/pbs autofs rw,fd=45,pgrp=1,timeout=0,direct 0 0\n",
+        );
+        let c = check("/mnt/pbs", &live, &parse_table(GOOD_FSTAB), "3");
+        assert!(c.ok, "{:?}", c.problems);
+        assert!(c.live.is_none());
+        assert!(c.fstab.is_some());
     }
 }

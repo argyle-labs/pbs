@@ -95,44 +95,43 @@ pub struct DatastoreMountCheckArgs {
     /// Datastore path on this host, e.g. `/mnt/pbs`.
     #[arg(long)]
     pub path: String,
-    /// Live mount table to read.
-    #[arg(long, default_value = "/proc/mounts")]
-    #[serde(default = "default_mounts")]
-    pub mounts_path: String,
-    /// fstab to read.
-    #[arg(long, default_value = "/etc/fstab")]
-    #[serde(default = "default_fstab")]
-    pub fstab_path: String,
+    /// NFS version the mount must pin (default 3).
+    #[arg(long, default_value = mount_policy::DEFAULT_NFS_VERSION)]
+    #[serde(default = "default_nfs_version")]
+    pub nfs_version: String,
 }
 
-fn default_mounts() -> String {
-    "/proc/mounts".into()
-}
-fn default_fstab() -> String {
-    "/etc/fstab".into()
+fn default_nfs_version() -> String {
+    mount_policy::DEFAULT_NFS_VERSION.into()
 }
 
 /// Check the NFS mount backing a datastore path on the host this plugin runs on:
-/// hard (never soft), `vers=3`, and an fstab entry with `x-systemd.automount`
+/// hard (never soft), the pinned NFS version, and an fstab entry with `x-systemd.automount`
 /// and `nofail`. Reads the mount tables only.
 #[orca_tool(domain = "pbs", verb = "datastore.mount_check", role = "read")]
 pub async fn pbs_datastore_mount_check(
     args: DatastoreMountCheckArgs,
     _ctx: &ToolCtx,
 ) -> Result<mount_policy::MountCheck> {
-    datastore_mount_check(&args)
+    datastore_mount_check(&args.path, &args.nfs_version, "/proc/mounts", "/etc/fstab")
 }
 
-fn datastore_mount_check(args: &DatastoreMountCheckArgs) -> Result<mount_policy::MountCheck> {
-    let read = |p: &str| std::fs::read_to_string(p).with_context(|| format!("read {p}"));
-    let live = mount_policy::parse_table(&read(&args.mounts_path)?);
+fn datastore_mount_check(
+    path: &str,
+    nfs_version: &str,
+    mounts_path: &str,
+    fstab_path: &str,
+) -> Result<mount_policy::MountCheck> {
+    let live = mount_policy::parse_table(
+        &std::fs::read_to_string(mounts_path).with_context(|| format!("read {mounts_path}"))?,
+    );
     // A host without an fstab has no durable mounts; report that, don't fail.
-    let fstab = match std::fs::read_to_string(&args.fstab_path) {
+    let fstab = match std::fs::read_to_string(fstab_path) {
         Ok(t) => mount_policy::parse_table(&t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => bail!("read {}: {e}", args.fstab_path),
+        Err(e) => bail!("read {fstab_path}: {e}"),
     };
-    Ok(mount_policy::check(&args.path, &live, &fstab))
+    Ok(mount_policy::check(path, &live, &fstab, nfs_version))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -653,12 +652,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mounts = dir.path().join("mounts");
         std::fs::write(&mounts, "nas:/pbs /mnt/pbs nfs rw,vers=3,soft 0 0\n").unwrap();
-        let args = DatastoreMountCheckArgs {
-            path: "/mnt/pbs".into(),
-            mounts_path: mounts.to_string_lossy().into_owned(),
-            fstab_path: dir.path().join("absent").to_string_lossy().into_owned(),
-        };
-        let c = datastore_mount_check(&args).unwrap();
+        let c = datastore_mount_check(
+            "/mnt/pbs",
+            "3",
+            &mounts.to_string_lossy(),
+            &dir.path().join("absent").to_string_lossy(),
+        )
+        .unwrap();
         assert_eq!(c.problems.len(), 2, "{:?}", c.problems);
         assert!(c.problems[0].contains("soft"));
         assert!(c.problems[1].contains("no fstab entry"));
