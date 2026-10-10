@@ -126,6 +126,14 @@ pub async fn pbs_datastore_mount_check(
         (Some(_), Some(_)) => bail!("pass either datastore or path, not both"),
         (Some(store), None) => {
             let c = endpoint::connect(args.endpoint.as_deref()).await?;
+            // The path is the PBS host's; the mount tables read below are ours.
+            let host = crate::localhost::url_host(c.base())
+                .ok_or_else(|| anyhow!("cannot read the host of {}", c.base()))?;
+            if !crate::localhost::is_this_host(&host) {
+                bail!(
+                    "endpoint is on {host}, not this host; run mount_check on the PBS host or pass a local path"
+                );
+            }
             api::datastore_path(&c, store).await?
         }
         (None, Some(p)) => p.clone(),
