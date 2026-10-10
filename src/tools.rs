@@ -92,9 +92,18 @@ async fn datastore_detail(c: &PbsClient, store: &str) -> Result<DatastoreDetailO
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct DatastoreMountCheckArgs {
-    /// Datastore path on this host, e.g. `/mnt/pbs`.
+    /// Datastore name; its path is read from the PBS config. Excludes `path`.
     #[arg(long)]
-    pub path: String,
+    #[serde(default)]
+    pub datastore: Option<String>,
+    /// Registered PBS endpoint for `datastore`. Default: the only one.
+    #[arg(long)]
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Datastore path on this host, e.g. `/mnt/pbs`. Excludes `datastore`.
+    #[arg(long)]
+    #[serde(default)]
+    pub path: Option<String>,
     /// NFS version the mount must pin (default 3).
     #[arg(long, default_value = mount_policy::DEFAULT_NFS_VERSION)]
     #[serde(default = "default_nfs_version")]
@@ -105,7 +114,7 @@ fn default_nfs_version() -> String {
     mount_policy::DEFAULT_NFS_VERSION.into()
 }
 
-/// Check the NFS mount backing a datastore path on the host this plugin runs on:
+/// Check the NFS mount backing a datastore (by name or path) on the host this plugin runs on:
 /// hard (never soft), the pinned NFS version, and an fstab entry with `x-systemd.automount`
 /// and `nofail`. Reads the mount tables only.
 #[orca_tool(domain = "pbs", verb = "datastore.mount_check", role = "read")]
@@ -113,7 +122,16 @@ pub async fn pbs_datastore_mount_check(
     args: DatastoreMountCheckArgs,
     _ctx: &ToolCtx,
 ) -> Result<mount_policy::MountCheck> {
-    datastore_mount_check(&args.path, &args.nfs_version, "/proc/mounts", "/etc/fstab")
+    let path = match (&args.datastore, &args.path) {
+        (Some(_), Some(_)) => bail!("pass either datastore or path, not both"),
+        (Some(store), None) => {
+            let c = endpoint::connect(args.endpoint.as_deref()).await?;
+            api::datastore_path(&c, store).await?
+        }
+        (None, Some(p)) => p.clone(),
+        (None, None) => bail!("datastore or path is required"),
+    };
+    datastore_mount_check(&path, &args.nfs_version, "/proc/mounts", "/etc/fstab")
 }
 
 fn datastore_mount_check(

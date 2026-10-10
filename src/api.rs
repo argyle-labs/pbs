@@ -264,6 +264,20 @@ pub async fn datastore_status(c: &PbsClient, store: &str) -> Result<DatastoreSta
         .await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(crate = "plugin_toolkit::serde")]
+struct DatastoreConfig {
+    path: String,
+}
+
+/// Filesystem path of a datastore, from its config (`/config/datastore/{name}`).
+pub async fn datastore_path(c: &PbsClient, store: &str) -> Result<String> {
+    let cfg: DatastoreConfig = c
+        .get(&format!("/config/datastore/{}", encode(store)), &[])
+        .await?;
+    Ok(cfg.path)
+}
+
 pub async fn gc_status(c: &PbsClient, store: &str) -> Result<GcStatus> {
     c.get(&store_path(store, "/gc"), &[]).await
 }
@@ -627,5 +641,20 @@ mod tests {
         assert!(validate_ns("hosts/../x").is_err());
         assert!(validate_ns("a/b/c/d/e/f/g/h").is_err());
         assert!(validate_ns("-bad").is_err());
+    }
+
+    #[tokio::test]
+    async fn datastore_path_reads_the_config_entry() {
+        let m = MockTransport::new();
+        m.on(
+            Method::Get,
+            "/config/datastore/main",
+            200,
+            r#"{"data":{"name":"main","path":"/mnt/pbs","gc-schedule":"daily"}}"#,
+        );
+        assert_eq!(
+            datastore_path(&m.client(), "main").await.unwrap(),
+            "/mnt/pbs"
+        );
     }
 }
