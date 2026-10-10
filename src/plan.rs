@@ -548,6 +548,9 @@ mod admin_gate_tests {
                 }
             };
         }
+        refused!(crate::endpoint::pbs_create, "pbs.create");
+        refused!(crate::endpoint::pbs_update, "pbs.update");
+        refused!(crate::endpoint::pbs_delete, "pbs.delete");
         refused!(crate::groups::pbs_group_delete, "pbs.group.delete");
         refused!(crate::groups::pbs_prune, "pbs.prune");
         refused!(crate::groups::pbs_gc_run, "pbs.gc.run");
