@@ -172,10 +172,7 @@ impl fmt::Debug for ApiToken {
 }
 
 pub fn redact_secret(text: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        return text.to_string();
-    }
-    text.replace(secret, REDACTED)
+    plugin_toolkit::scrub::redact_values(text, &[secret])
 }
 
 /// `<user>@<realm>!<tokenid>`: the shape PBS expects before the `:` in the
