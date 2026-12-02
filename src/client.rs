@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use plugin_toolkit::prelude::*;
+use plugin_toolkit::scrub::REDACTED;
 use plugin_toolkit::serde::de::DeserializeOwned;
 use plugin_toolkit::serde_json::{self, Value};
 
@@ -55,7 +56,7 @@ impl fmt::Debug for HttpCall {
             .iter()
             .map(|(k, v)| {
                 if k.eq_ignore_ascii_case("authorization") {
-                    (k.as_str(), "<redacted>")
+                    (k.as_str(), REDACTED)
                 } else {
                     (k.as_str(), v.as_str())
                 }
@@ -165,16 +166,13 @@ impl fmt::Debug for ApiToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiToken")
             .field("id", &self.id)
-            .field("secret", &"<redacted>")
+            .field("secret", &REDACTED)
             .finish()
     }
 }
 
 pub fn redact_secret(text: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        return text.to_string();
-    }
-    text.replace(secret, "<redacted>")
+    plugin_toolkit::scrub::redact_values(text, &[secret])
 }
 
 /// `<user>@<realm>!<tokenid>`: the shape PBS expects before the `:` in the
