@@ -1,6 +1,7 @@
 [package]
 name = "pbs"
 version = "0.1.0"
+license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2021"
 description = "Proxmox Backup Server — orca service-backend for backup datastores and jobs"
 
