@@ -33,7 +33,7 @@ pub struct Group {
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verification {
-    /// `ok` or `failed`.
+    #[orca(description = "`ok` or `failed`.")]
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upid: Option<String>,
@@ -137,11 +137,11 @@ pub struct GroupListArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Datastores to list. Repeatable; omit for every datastore.
+    #[orca(description = "Datastores to list. Repeatable; omit for every datastore.")]
     #[arg(long = "datastore")]
     #[serde(default)]
     pub datastores: Vec<String>,
-    /// Namespace; omit for the root.
+    #[orca(description = "Namespace; omit for the root.")]
     #[arg(long)]
     #[serde(default)]
     pub ns: Option<String>,
@@ -160,8 +160,13 @@ pub struct GroupListOutput {
     pub datastores: Vec<DatastoreGroups>,
 }
 
-/// Backup groups in one namespace, across one or more datastores.
-#[orca_tool(domain = "pbs", verb = "group.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278a-7021-a288-130fbd4fa3dc",
+    domain = "pbs",
+    verb = "group.list",
+    role = "read",
+    description = "Backup groups in one namespace, across one or more datastores."
+)]
 pub async fn pbs_group_list(args: GroupListArgs, _ctx: &ToolCtx) -> Result<GroupListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let stores = datastores(&c, &args.datastores, args.datastores.is_empty()).await?;
@@ -181,25 +186,27 @@ pub struct GroupDeleteArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Datastores to delete from. Repeatable.
+    #[orca(description = "Datastores to delete from. Repeatable.")]
     #[arg(long = "datastore")]
     #[serde(default)]
     pub datastores: Vec<String>,
-    /// Delete from every datastore that holds the group, including sync
-    /// targets that keep a replica of it.
+    #[orca(
+        description = "Delete from every datastore that holds the group, including sync targets that keep a replica of it."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub all_datastores: bool,
     #[arg(long)]
     #[serde(default)]
     pub ns: Option<String>,
-    /// `vm`, `ct` or `host`.
+    #[orca(description = "`vm`, `ct` or `host`.")]
     #[arg(long)]
     pub backup_type: String,
     #[arg(long)]
     pub backup_id: String,
-    /// The dry run's change targets to apply (execute only). Comma-separated
-    /// on the CLI.
+    #[orca(
+        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -261,9 +268,9 @@ pub fn group_delete_steps(
     (steps, notes)
 }
 
-/// Delete a backup group (all its snapshots) from one or more datastores.
-/// Chunks are freed by the next GC. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278a-7072-a3a9-d956dd5f0da2",
+    description = "Delete a backup group (all its snapshots) from one or more datastores. Chunks are freed by the next GC. Dry-run by default.",
     domain = "pbs",
     verb = "group.delete",
     role = "admin",
@@ -333,7 +340,7 @@ pub struct SnapshotListArgs {
     #[arg(long)]
     #[serde(default)]
     pub backup_id: Option<String>,
-    /// Only snapshots whose last verification failed.
+    #[orca(description = "Only snapshots whose last verification failed.")]
     #[arg(long)]
     #[serde(default)]
     pub failed_only: bool,
@@ -367,8 +374,13 @@ pub fn summarize(snaps: &[Snapshot]) -> VerifySummary {
     }
 }
 
-/// Snapshots with their verify state.
-#[orca_tool(domain = "pbs", verb = "snapshot.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278a-77f5-a71e-e89fa210102e",
+    domain = "pbs",
+    verb = "snapshot.list",
+    role = "read",
+    description = "Snapshots with their verify state."
+)]
 pub async fn pbs_snapshot_list(
     args: SnapshotListArgs,
     _ctx: &ToolCtx,
@@ -411,21 +423,23 @@ pub struct PruneArgs {
     #[arg(long)]
     #[serde(default)]
     pub ns: Option<String>,
-    /// Limit to one backup type (`vm`, `ct`, `host`). Required unless
-    /// `all_groups`.
+    #[orca(
+        description = "Limit to one backup type (`vm`, `ct`, `host`). Required unless `all_groups`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub backup_type: Option<String>,
-    /// Prune every group in the namespace.
+    #[orca(description = "Prune every group in the namespace.")]
     #[arg(long)]
     #[serde(default)]
     pub all_groups: bool,
-    /// Limit to one backup id (requires `backup_type`).
+    #[orca(description = "Limit to one backup id (requires `backup_type`).")]
     #[arg(long)]
     #[serde(default)]
     pub backup_id: Option<String>,
-    /// Snapshots to keep per group. Defaults to 10 when no keep option is
-    /// given.
+    #[orca(
+        description = "Snapshots to keep per group. Defaults to 10 when no keep option is given."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub keep_last: Option<u64>,
@@ -444,8 +458,9 @@ pub struct PruneArgs {
     #[arg(long)]
     #[serde(default)]
     pub keep_yearly: Option<u64>,
-    /// The dry run's change targets to apply (execute only). Comma-separated
-    /// on the CLI.
+    #[orca(
+        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -547,10 +562,14 @@ pub fn prune_steps(
         .collect()
 }
 
-/// Prune snapshots per group. Keeps the last 10 by default (the fleet
-/// policy). The plan comes from PBS's own prune dry run. Freed chunks are
-/// reclaimed by the next GC. Dry-run by default.
-#[orca_tool(domain = "pbs", verb = "prune", role = "admin", execute_gated = false)]
+#[orca_tool(
+    id = "01a267d5-278a-762f-91b1-49d28b0f0722",
+    domain = "pbs",
+    verb = "prune",
+    role = "admin",
+    execute_gated = false,
+    description = "Prune snapshots per group. Keeps the last 10 by default (the fleet policy). The plan comes from PBS's own prune dry run. Freed chunks are reclaimed by the next GC. Dry-run by default."
+)]
 pub async fn pbs_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<Change> {
     crate::plan::require_admin("pbs.prune", ctx.caller().as_ref())?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
@@ -627,7 +646,7 @@ pub struct GcDetailArgs {
     pub endpoint: Option<String>,
     #[arg(long)]
     pub datastore: String,
-    /// Also render times at this offset (`-06:00`), e.g. the caller's zone.
+    #[orca(description = "Also render times at this offset (`-06:00`), e.g. the caller's zone.")]
     #[arg(long)]
     #[serde(default)]
     pub utc_offset: Option<String>,
@@ -645,7 +664,7 @@ pub struct PendingRemovals {
 #[serde(rename_all = "camelCase")]
 pub struct GcDetailOutput {
     pub datastore: String,
-    /// Zone PBS evaluates the GC schedule in.
+    #[orca(description = "Zone PBS evaluates the GC schedule in.")]
     pub server_timezone: String,
     pub status: GcStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,8 +691,13 @@ pub fn gc_detail(store: &str, status: GcStatus, zone: String, zones: Zones) -> G
     }
 }
 
-/// Last GC result, schedule, and the pending removals the last run kept.
-#[orca_tool(domain = "pbs", verb = "gc.detail", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278a-7420-aeb2-4c8d46a4a166",
+    domain = "pbs",
+    verb = "gc.detail",
+    role = "read",
+    description = "Last GC result, schedule, and the pending removals the last run kept."
+)]
 pub async fn pbs_gc_detail(args: GcDetailArgs, _ctx: &ToolCtx) -> Result<GcDetailOutput> {
     let off = offset(&args.utc_offset)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
@@ -700,8 +724,14 @@ pub struct GcRunArgs {
     pub execute: bool,
 }
 
-/// Start garbage collection on a datastore. Returns the task UPID on execute.
-#[orca_tool(domain = "pbs", verb = "gc.run", role = "admin", execute_gated = false)]
+#[orca_tool(
+    id = "01a267d5-278a-75c2-bd7f-b7753e08d6c3",
+    domain = "pbs",
+    verb = "gc.run",
+    role = "admin",
+    execute_gated = false,
+    description = "Start garbage collection on a datastore. Returns the task UPID on execute."
+)]
 pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
     crate::plan::require_admin("pbs.gc.run", ctx.caller().as_ref())?;
     const TOOL: &str = "pbs.gc.run";

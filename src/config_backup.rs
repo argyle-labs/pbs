@@ -486,7 +486,7 @@ fn discard(dir: &Dir, name: &str) -> io::Result<()> {
 #[derive(Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEntry {
-    /// Path relative to the config directory, `/`-separated.
+    #[orca(description = "Path relative to the config directory, `/`-separated.")]
     pub path: String,
     pub size: u64,
     pub sha256: String,
@@ -511,9 +511,9 @@ pub struct DirEntry {
 pub struct Manifest {
     pub version: u32,
     pub instance: String,
-    /// Directory the capture was read from.
+    #[orca(description = "Directory the capture was read from.")]
     pub source: String,
-    /// Subdirectories, parents before children.
+    #[orca(description = "Subdirectories, parents before children.")]
     #[serde(default)]
     pub dirs: Vec<DirEntry>,
     pub files: Vec<FileEntry>,
@@ -638,22 +638,24 @@ fn check_rel(p: &str) -> Result<()> {
 // Capture
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// What a restored config directory would bring back.
 #[orca_struct]
+#[orca(description = "What a restored config directory would bring back.")]
 #[derive(Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Verification {
     pub files_checked: usize,
-    /// Datastores defined in `datastore.cfg`.
+    #[orca(description = "Datastores defined in `datastore.cfg`.")]
     pub datastores: Vec<String>,
-    /// API tokens defined in `user.cfg`.
+    #[orca(description = "API tokens defined in `user.cfg`.")]
     pub tokens: Vec<String>,
-    /// Tokens with no secret in `token.shadow`: they exist but can never
-    /// authenticate. Reported, not fatal, since the source server had them so.
+    #[orca(
+        description = "Tokens with no secret in `token.shadow`: they exist but can never authenticate. Reported, not fatal, since the source server had them so."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orphan_tokens: Vec<String>,
-    /// Integrity failures: a missing file or a checksum, owner or mode
-    /// mismatch.
+    #[orca(
+        description = "Integrity failures: a missing file or a checksum, owner or mode mismatch."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
 }
@@ -1016,35 +1018,37 @@ fn section_ids(text: &str, kind: &str) -> Vec<String> {
 // Restore
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// How far a restore got, recorded in its marker before each step it
-/// cannot take back unannounced.
 #[orca_struct]
+#[orca(
+    description = "How far a restore got, recorded in its marker before each step it cannot take back unannounced."
+)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
-    /// Originals untouched; temp files and created directories may exist.
+    #[orca(description = "Originals untouched; temp files and created directories may exist.")]
     Staging,
-    /// Originals set aside; some files may already be replaced.
+    #[orca(description = "Originals set aside; some files may already be replaced.")]
     Swapping,
-    /// A swap failed and the originals were being put back.
+    #[orca(description = "A swap failed and the originals were being put back.")]
     RollingBack,
 }
 
-/// `.orca-swap-<tag>` at the config root, written before anything else and
-/// removed last. Updated by writing `<marker>.next` and renaming it over the
-/// marker, so a crash leaves the old or the new state, never a torn one.
 #[orca_struct]
+#[orca(
+    description = "`.orca-swap-<tag>` at the config root, written before anything else and removed last. Updated by writing `<marker>.next` and renaming it over the marker, so a crash leaves the old or the new state, never a torn one."
+)]
 #[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 struct SwapMarker {
     phase: Phase,
     files: Vec<MarkedFile>,
     created_dirs: Vec<String>,
-    /// Whether recorded owners are applied, as the restore was asked.
+    #[orca(description = "Whether recorded owners are applied, as the restore was asked.")]
     #[serde(default)]
     owners: bool,
-    /// What the restore wrote from. Recovery re-reads the manifest from this
-    /// slot rather than trusting the copy here.
+    #[orca(
+        description = "What the restore wrote from. Recovery re-reads the manifest from this slot rather than trusting the copy here."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest: Option<Manifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2239,7 +2243,7 @@ pub fn dispatcher(tool: &str, args: Value) -> Option<Result<Value, Value>> {
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigBackupDetailArgs {
-    /// Only this instance. Default: every one found on this host.
+    #[orca(description = "Only this instance. Default: every one found on this host.")]
     #[arg(long)]
     #[serde(default)]
     pub instance: Option<String>,
@@ -2251,15 +2255,15 @@ pub struct ConfigBackupDetailArgs {
 pub struct InstanceFiles {
     pub instance: String,
     pub source: String,
-    /// What a backup would capture.
+    #[orca(description = "What a backup would capture.")]
     pub files: Vec<String>,
-    /// Required files absent from the source; a backup refuses until fixed.
+    #[orca(description = "Required files absent from the source; a backup refuses until fixed.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_required: Vec<String>,
-    /// Name and payload of the `schedule` config row that runs the backup.
+    #[orca(description = "Name and payload of the `schedule` config row that runs the backup.")]
     pub schedule_name: String,
     pub schedule: Value,
-    /// The CLI line that writes the schedule row.
+    #[orca(description = "The CLI line that writes the schedule row.")]
     pub apply_schedule: String,
 }
 
@@ -2269,14 +2273,19 @@ pub struct InstanceFiles {
 pub struct ConfigBackupDetailOutput {
     pub kind: String,
     pub instances: Vec<InstanceFiles>,
-    /// The retention to set on the target receiving this kind: orca prunes
-    /// by the target's retention, not the kind's.
+    #[orca(
+        description = "The retention to set on the target receiving this kind: orca prunes by the target's retention, not the kind's."
+    )]
     pub retention: Retention,
 }
 
-/// The file set each PBS instance on this host would back up, and the
-/// schedule row and retention that run it.
-#[orca_tool(domain = "pbs", verb = "config_backup.detail", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278d-7fec-aa47-75f8cea9c269",
+    domain = "pbs",
+    verb = "config_backup.detail",
+    role = "read",
+    description = "The file set each PBS instance on this host would back up, and the schedule row and retention that run it."
+)]
 pub async fn pbs_config_backup_detail(
     args: ConfigBackupDetailArgs,
     _ctx: &ToolCtx,
@@ -2320,14 +2329,15 @@ fn config_backup_detail(
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRestoreArgs {
-    /// A `pbs-config` backup's payload directory (`path` in `backup.list`).
+    #[orca(description = "A `pbs-config` backup's payload directory (`path` in `backup.list`).")]
     #[arg(long)]
     pub payload: String,
-    /// Scratch directory to restore into. Must not exist; it is created.
+    #[orca(description = "Scratch directory to restore into. Must not exist; it is created.")]
     #[arg(long)]
     pub dest: String,
-    /// Apply the change. Without it the verb verifies the backup and returns
-    /// its plan.
+    #[orca(
+        description = "Apply the change. Without it the verb verifies the backup and returns its plan."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub execute: bool,
@@ -2339,12 +2349,12 @@ pub struct ConfigRestoreArgs {
 pub struct ConfigRestoreOutput {
     pub dry_run: bool,
     pub dest: String,
-    /// Of the backup itself on a dry run; of the restored copy on execute.
+    #[orca(description = "Of the backup itself on a dry run; of the restored copy on execute.")]
     pub verification: Verification,
-    /// Why execute would refuse.
+    #[orca(description = "Why execute would refuse.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blockers: Vec<String>,
-    /// What the backup checksum this restore checked does and does not prove.
+    #[orca(description = "What the backup checksum this restore checked does and does not prove.")]
     pub integrity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ExecutionPlan>,
@@ -2381,10 +2391,9 @@ fn store_payload(payload: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// Restore a `pbs-config` backup into a new scratch directory and verify the
-/// copy: every file's checksum, the datastores it defines and its API
-/// tokens. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278d-79cd-b0e9-9074b18d9599",
+    description = "Restore a `pbs-config` backup into a new scratch directory and verify the copy: every file's checksum, the datastores it defines and its API tokens. Dry-run by default.",
     domain = "pbs",
     verb = "config_restore",
     role = "admin",
@@ -2474,18 +2483,19 @@ fn config_restore(
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRecoverArgs {
-    /// Instance whose live config volume an interrupted restore left behind.
+    #[orca(description = "Instance whose live config volume an interrupted restore left behind.")]
     #[arg(long)]
     pub instance: String,
-    /// `rollback` puts the originals back; `finish` completes the restore.
+    #[orca(description = "`rollback` puts the originals back; `finish` completes the restore.")]
     #[arg(long)]
     pub action: String,
-    /// For `finish`: the backup payload the interrupted restore used, as the
-    /// dry run reports it. Must match the one its marker records.
+    #[orca(
+        description = "For `finish`: the backup payload the interrupted restore used, as the dry run reports it. Must match the one its marker records."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub payload: Option<String>,
-    /// Apply the change. Without it the verb lists the steps.
+    #[orca(description = "Apply the change. Without it the verb lists the steps.")]
     #[arg(long)]
     #[serde(default)]
     pub execute: bool,
@@ -2496,22 +2506,23 @@ pub struct ConfigRecoverArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRecoverOutput {
     pub dry_run: bool,
-    /// Planned on a dry run; applied on execute.
+    #[orca(description = "Planned on a dry run; applied on execute.")]
     pub steps: Vec<String>,
-    /// For `finish`: the backup payload the marker records, which
-    /// `--payload` must name.
+    #[orca(
+        description = "For `finish`: the backup payload the marker records, which `--payload` must name."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<String>,
-    /// The finished config's verification, as a restore reports it.
+    #[orca(description = "The finished config's verification, as a restore reports it.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<ExecutionPlan>,
 }
 
-/// Settle a live-volume restore that was interrupted: roll it back to the
-/// originals or finish it. Needs the container stopped. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278d-7796-a198-690f7d1217c6",
+    description = "Settle a live-volume restore that was interrupted: roll it back to the originals or finish it. Needs the container stopped. Dry-run by default.",
     domain = "pbs",
     verb = "config_recover",
     role = "admin",
