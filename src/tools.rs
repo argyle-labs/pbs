@@ -28,7 +28,7 @@ fn default_log_limit() -> u64 {
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct DatastoreListArgs {
-    /// Registered PBS endpoint. Default: the only one.
+    #[orca(description = "Registered PBS endpoint. Default: the only one.")]
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
@@ -40,8 +40,13 @@ pub struct DatastoreListOutput {
     pub datastores: Vec<Datastore>,
 }
 
-/// List the datastores on a PBS server.
-#[orca_tool(domain = "pbs", verb = "datastore.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-70ca-b2ac-048072c3fce0",
+    domain = "pbs",
+    verb = "datastore.list",
+    role = "read",
+    description = "List the datastores on a PBS server."
+)]
 pub async fn pbs_datastore_list(
     args: DatastoreListArgs,
     _ctx: &ToolCtx,
@@ -67,12 +72,17 @@ pub struct DatastoreDetailArgs {
 pub struct DatastoreDetailOutput {
     pub datastore: String,
     pub status: DatastoreStatus,
-    /// Last GC result plus its schedule and next run.
+    #[orca(description = "Last GC result plus its schedule and next run.")]
     pub gc: GcStatus,
 }
 
-/// Usage, per-type group/snapshot counts and GC state of one datastore.
-#[orca_tool(domain = "pbs", verb = "datastore.detail", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-7d3b-97c6-00d1810e911d",
+    domain = "pbs",
+    verb = "datastore.detail",
+    role = "read",
+    description = "Usage, per-type group/snapshot counts and GC state of one datastore."
+)]
 pub async fn pbs_datastore_detail(
     args: DatastoreDetailArgs,
     _ctx: &ToolCtx,
@@ -103,7 +113,7 @@ pub struct DatastoreHealthArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Free space below this percent of total is a problem.
+    #[orca(description = "Free space below this percent of total is a problem.")]
     #[arg(long, default_value_t = 10)]
     #[serde(default = "default_min_free_pct")]
     pub min_free_pct: u8,
@@ -137,11 +147,13 @@ pub struct DatastoreHealthOutput {
     pub datastores: Vec<DatastoreHealth>,
 }
 
-/// Health of every datastore: whether its chunk store is reachable (a store
-/// whose backing mount vanished fails its status read), mount and maintenance
-/// state, free space, the last GC result, and whether a scheduled verify job
-/// covers it and last passed. Read-only.
-#[orca_tool(domain = "pbs", verb = "datastore.health", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-7f9f-807f-763dbf1a5db3",
+    domain = "pbs",
+    verb = "datastore.health",
+    role = "read",
+    description = "Health of every datastore: whether its chunk store is reachable (a store whose backing mount vanished fails its status read), mount and maintenance state, free space, the last GC result, and whether a scheduled verify job covers it and last passed. Read-only."
+)]
 pub async fn pbs_datastore_health(
     args: DatastoreHealthArgs,
     _ctx: &ToolCtx,
@@ -321,8 +333,13 @@ pub struct NamespaceListOutput {
     pub namespaces: Vec<Namespace>,
 }
 
-/// List every namespace in a datastore (the root is `""`).
-#[orca_tool(domain = "pbs", verb = "namespace.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-78e7-bdca-db528eccd5a7",
+    domain = "pbs",
+    verb = "namespace.list",
+    role = "read",
+    description = "List every namespace in a datastore (the root is `\"\"`)."
+)]
 pub async fn pbs_namespace_list(
     args: NamespaceListArgs,
     _ctx: &ToolCtx,
@@ -342,10 +359,10 @@ pub struct NamespaceCreateArgs {
     pub endpoint: Option<String>,
     #[arg(long)]
     pub datastore: String,
-    /// Full namespace path, e.g. `hosts/freyr`. Missing parents are created.
+    #[orca(description = "Full namespace path, e.g. `hosts/freyr`. Missing parents are created.")]
     #[arg(long)]
     pub ns: String,
-    /// Apply the change. Without it the verb returns its plan.
+    #[orca(description = "Apply the change. Without it the verb returns its plan.")]
     #[arg(long)]
     #[serde(default)]
     pub execute: bool,
@@ -381,8 +398,9 @@ pub fn namespace_create_steps(store: &str, existing: &[Namespace], ns: &str) -> 
         .collect()
 }
 
-/// Create a namespace (and its missing parents). Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278b-7da0-b123-50d4fa701c35",
+    description = "Create a namespace (and its missing parents). Dry-run by default.",
     domain = "pbs",
     verb = "namespace.create",
     role = "admin",
@@ -420,13 +438,15 @@ pub struct NamespaceDeleteArgs {
     pub datastore: String,
     #[arg(long)]
     pub ns: String,
-    /// Also destroy every backup group in and below the namespace. Without it
-    /// PBS refuses to delete a namespace that still holds backups.
+    #[orca(
+        description = "Also destroy every backup group in and below the namespace. Without it PBS refuses to delete a namespace that still holds backups."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub delete_groups: bool,
-    /// The dry run's change targets to apply (execute only). Comma-separated
-    /// on the CLI.
+    #[orca(
+        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -435,8 +455,9 @@ pub struct NamespaceDeleteArgs {
     pub execute: bool,
 }
 
-/// Delete a namespace. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278b-7a15-9da4-5bdbd50be6cc",
+    description = "Delete a namespace. Dry-run by default.",
     domain = "pbs",
     verb = "namespace.delete",
     role = "admin",
@@ -536,23 +557,24 @@ pub struct TaskListArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Only tasks touching this datastore.
+    #[orca(description = "Only tasks touching this datastore.")]
     #[arg(long)]
     #[serde(default)]
     pub datastore: Option<String>,
-    /// Only task types containing this (e.g. `backup`, `garbage_collection`,
-    /// `syncjob`, `verificationjob`, `prune`).
+    #[orca(
+        description = "Only task types containing this (e.g. `backup`, `garbage_collection`, `syncjob`, `verificationjob`, `prune`)."
+    )]
     #[arg(long = "type")]
     #[serde(default, rename = "type")]
     pub task_type: Option<String>,
     #[arg(long)]
     #[serde(default)]
     pub running: bool,
-    /// Only failed tasks.
+    #[orca(description = "Only failed tasks.")]
     #[arg(long)]
     #[serde(default)]
     pub errors: bool,
-    /// Only tasks since this UNIX epoch.
+    #[orca(description = "Only tasks since this UNIX epoch.")]
     #[arg(long)]
     #[serde(default)]
     pub since: Option<i64>,
@@ -567,8 +589,13 @@ pub struct TaskListOutput {
     pub tasks: Vec<Task>,
 }
 
-/// List recent PBS tasks, newest first.
-#[orca_tool(domain = "pbs", verb = "task.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-7ded-b415-d54762f94d4e",
+    domain = "pbs",
+    verb = "task.list",
+    role = "read",
+    description = "List recent PBS tasks, newest first."
+)]
 pub async fn pbs_task_list(args: TaskListArgs, _ctx: &ToolCtx) -> Result<TaskListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let f = TaskFilter {
@@ -590,14 +617,14 @@ pub struct TaskDetailArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Task id (`UPID:…`).
+    #[orca(description = "Task id (`UPID:…`).")]
     #[arg(long)]
     pub upid: String,
-    /// First log line to return (0-based).
+    #[orca(description = "First log line to return (0-based).")]
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub log_start: u64,
-    /// Log lines to return; 0 returns the whole log.
+    #[orca(description = "Log lines to return; 0 returns the whole log.")]
     #[arg(long, default_value_t = default_log_limit())]
     #[serde(default = "default_log_limit")]
     pub log_limit: u64,
@@ -608,12 +635,17 @@ pub struct TaskDetailArgs {
 pub struct TaskDetailOutput {
     pub status: TaskStatus,
     pub log: Vec<LogLine>,
-    /// Total log lines on the server, so a caller can page.
+    #[orca(description = "Total log lines on the server, so a caller can page.")]
     pub log_total: u64,
 }
 
-/// One task's status and log, read through the API.
-#[orca_tool(domain = "pbs", verb = "task.detail", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278b-7c3d-96d1-86fd7ee7a8b9",
+    domain = "pbs",
+    verb = "task.detail",
+    role = "read",
+    description = "One task's status and log, read through the API."
+)]
 pub async fn pbs_task_detail(args: TaskDetailArgs, _ctx: &ToolCtx) -> Result<TaskDetailOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     task_detail(&c, &args.upid, args.log_start, args.log_limit).await

@@ -22,12 +22,12 @@ pub struct Zones {
 #[derive(Debug, Clone, PartialEq)]
 pub struct When {
     pub epoch: i64,
-    /// `YYYY-MM-DD HH:MM:SS +00:00`.
+    #[orca(description = "`YYYY-MM-DD HH:MM:SS +00:00`.")]
     pub utc: String,
-    /// The same instant in the PBS server's zone, the one its schedules use.
+    #[orca(description = "The same instant in the PBS server's zone, the one its schedules use.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
-    /// The same instant at the caller's `utc_offset`; absent without one.
+    #[orca(description = "The same instant at the caller's `utc_offset`; absent without one.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<String>,
 }

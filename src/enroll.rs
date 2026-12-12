@@ -548,19 +548,21 @@ pub struct HostEnrollArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Backup client host name (e.g. `freyr`). `admin`, `root` and `orca` are
-    /// reserved.
+    #[orca(
+        description = "Backup client host name (e.g. `freyr`). `admin`, `root` and `orca` are reserved."
+    )]
     #[arg(long)]
     pub host: String,
-    /// Datastore the host backs up into.
+    #[orca(description = "Datastore the host backs up into.")]
     #[arg(long)]
     pub datastore: String,
-    /// Take over an existing `<host>@pbs` user orca did not create.
+    #[orca(description = "Take over an existing `<host>@pbs` user orca did not create.")]
     #[arg(long)]
     #[serde(default)]
     pub adopt: bool,
-    /// The dry run's change targets to apply (execute only). Comma-separated
-    /// on the CLI.
+    #[orca(
+        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -579,19 +581,17 @@ pub struct HostEnrollOutput {
     pub user_id: String,
     pub token_id: String,
     pub acl_path: String,
-    /// Deviations from the desired set, found before any change.
+    #[orca(description = "Deviations from the desired set, found before any change.")]
     pub findings: Vec<Finding>,
     pub change: Change,
-    /// orca secret holding the token secret, once one has been stored.
+    #[orca(description = "orca secret holding the token secret, once one has been stored.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
 }
 
-/// Enrol a backup client host: namespace `hosts/<host>`, user `<host>@pbs`,
-/// token `<host>@pbs!backup`, and DatastoreBackup + DatastorePowerUser on
-/// `/datastore/<ds>/hosts/<host>` only. Reports drift; dry-run by default.
-/// Execute applies only the `items` echoed from the dry run.
 #[orca_tool(
+    id = "01a267d5-278f-7c04-bba5-dc0266df6a1a",
+    description = "Enrol a backup client host: namespace `hosts/<host>`, user `<host>@pbs`, token `<host>@pbs!backup`, and DatastoreBackup + DatastorePowerUser on `/datastore/<ds>/hosts/<host>` only. Reports drift; dry-run by default. Execute applies only the `items` echoed from the dry run.",
     domain = "pbs",
     verb = "host.enroll",
     role = "admin",
@@ -676,16 +676,17 @@ pub struct HostRevokeArgs {
     pub host: String,
     #[arg(long)]
     pub datastore: String,
-    /// Also delete namespace `hosts/<host>` and every backup in it.
+    #[orca(description = "Also delete namespace `hosts/<host>` and every backup in it.")]
     #[arg(long)]
     #[serde(default)]
     pub delete_data: bool,
-    /// Revoke a `<host>@pbs` user orca did not create.
+    #[orca(description = "Revoke a `<host>@pbs` user orca did not create.")]
     #[arg(long)]
     #[serde(default)]
     pub adopt: bool,
-    /// The dry run's change targets to apply (execute only). Comma-separated
-    /// on the CLI.
+    #[orca(
+        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -700,14 +701,13 @@ pub struct HostRevokeArgs {
 pub struct HostRevokeOutput {
     pub host: String,
     pub change: Change,
-    /// Whether orca's copy of the token secret was removed.
+    #[orca(description = "Whether orca's copy of the token secret was removed.")]
     pub secret_removed: bool,
 }
 
-/// Revoke a host: its ACLs (on any path), token and user. Backups are kept
-/// unless `delete_data`. Dry-run by default; execute applies only the `items`
-/// echoed from the dry run.
 #[orca_tool(
+    id = "01a267d5-278f-7c73-8f60-6d60b541502b",
+    description = "Revoke a host: its ACLs (on any path), token and user. Backups are kept unless `delete_data`. Dry-run by default; execute applies only the `items` echoed from the dry run.",
     domain = "pbs",
     verb = "host.revoke",
     role = "admin",

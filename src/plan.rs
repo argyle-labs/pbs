@@ -99,7 +99,7 @@ impl Step {
 pub struct StepOutcome {
     pub target: String,
     pub action: String,
-    /// The PBS response, or `"<withheld>"` when it carried a secret.
+    #[orca(description = "The PBS response, or `\"<withheld>\"` when it carried a secret.")]
     pub result: Value,
 }
 
@@ -107,7 +107,7 @@ pub struct StepOutcome {
 #[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
-    /// Always `false`: changes were applied.
+    #[orca(description = "Always `false`: changes were applied.")]
     pub dry_run: bool,
     pub tool: String,
     pub summary: String,
@@ -116,8 +116,8 @@ pub struct Applied {
     pub notes: Vec<String>,
 }
 
-/// A dry-run plan, or the record of what was applied.
 #[orca_struct]
+#[orca(description = "A dry-run plan, or the record of what was applied.")]
 #[derive(Debug, Clone)]
 #[serde(untagged)]
 pub enum Change {

@@ -47,10 +47,10 @@ pub struct Counts {
     pub other: Option<TypeCounts>,
 }
 
-/// Garbage-collection result and schedule. `pending_*` are chunks GC found
-/// unreferenced but kept because their atime is inside the safety window
-/// (24h 5min); they are freed by a later run, not this one.
 #[orca_struct]
+#[orca(
+    description = "Garbage-collection result and schedule. `pending_*` are chunks GC found unreferenced but kept because their atime is inside the safety window (24h 5min); they are freed by a later run, not this one."
+)]
 #[derive(Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct GcStatus {
@@ -108,7 +108,7 @@ pub struct DatastoreStatus {
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Namespace {
-    /// Full path, `""` for the datastore root.
+    #[orca(description = "Full path, `\"\"` for the datastore root.")]
     pub ns: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
@@ -124,8 +124,9 @@ pub struct Task {
     pub starttime: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endtime: Option<i64>,
-    /// Exit status once finished (`OK`, `WARNINGS: n`, an error); absent while
-    /// running.
+    #[orca(
+        description = "Exit status once finished (`OK`, `WARNINGS: n`, an error); absent while running."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub user: String,
@@ -138,7 +139,7 @@ pub struct Task {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskStatus {
     pub upid: String,
-    /// `running` or `stopped`.
+    #[orca(description = "`running` or `stopped`.")]
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exitstatus: Option<String>,
@@ -180,11 +181,11 @@ pub struct TaskFilter {
 #[orca_struct]
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserToken {
-    /// Full auth id, `user@realm!name`.
+    #[orca(description = "Full auth id, `user@realm!name`.")]
     pub tokenid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable: Option<bool>,
-    /// UNIX epoch; `0` or absent means never.
+    #[orca(description = "UNIX epoch; `0` or absent means never.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,9 +210,9 @@ pub struct User {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AclEntry {
     pub path: String,
-    /// User, token (`user@realm!name`) or group id.
+    #[orca(description = "User, token (`user@realm!name`) or group id.")]
     pub ugid: String,
-    /// `user` (users and tokens) or `group`.
+    #[orca(description = "`user` (users and tokens) or `group`.")]
     pub ugid_type: String,
     pub roleid: String,
     #[serde(default = "yes")]

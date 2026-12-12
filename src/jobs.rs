@@ -62,7 +62,7 @@ pub struct JobView {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<String>,
-    /// Calendar event, evaluated in `scheduleZone`.
+    #[orca(description = "Calendar event, evaluated in `scheduleZone`.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
     pub schedule_zone: String,
@@ -74,7 +74,7 @@ pub struct JobView {
     pub last_run_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_upid: Option<String>,
-    /// The job's configuration as PBS reports it (kebab-case keys).
+    #[orca(description = "The job's configuration as PBS reports it (kebab-case keys).")]
     pub config: Map<String, Value>,
 }
 
@@ -260,7 +260,7 @@ fn offset(s: &Option<String>) -> Result<Option<i32>> {
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
 pub struct JobListOutput {
-    /// Zone PBS evaluates schedules in.
+    #[orca(description = "Zone PBS evaluates schedules in.")]
     pub server_timezone: String,
     pub jobs: Vec<JobView>,
 }
@@ -360,19 +360,25 @@ pub struct JobListArgs {
     #[arg(long)]
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Only jobs for this datastore.
+    #[orca(description = "Only jobs for this datastore.")]
     #[arg(long)]
     #[serde(default)]
     pub datastore: Option<String>,
-    /// Render local times at this offset (`-06:00`) instead of the orca
-    /// host's zone.
+    #[orca(
+        description = "Render local times at this offset (`-06:00`) instead of the orca host's zone."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub utc_offset: Option<String>,
 }
 
-/// Sync jobs (pull and push) with next/last run in UTC and local time.
-#[orca_tool(domain = "pbs", verb = "sync_job.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278e-78da-95c8-b23301bb74d0",
+    domain = "pbs",
+    verb = "sync_job.list",
+    role = "read",
+    description = "Sync jobs (pull and push) with next/last run in UTC and local time."
+)]
 pub async fn pbs_sync_job_list(args: JobListArgs, _ctx: &ToolCtx) -> Result<JobListOutput> {
     list(
         Kind::Sync,
@@ -386,11 +392,11 @@ pub async fn pbs_sync_job_list(args: JobListArgs, _ctx: &ToolCtx) -> Result<JobL
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncJobFields {
-    /// Local datastore.
+    #[orca(description = "Local datastore.")]
     #[arg(long)]
     #[serde(default)]
     pub store: Option<String>,
-    /// Remote id; omit for a sync between local datastores.
+    #[orca(description = "Remote id; omit for a sync between local datastores.")]
     #[arg(long)]
     #[serde(default)]
     pub remote: Option<String>,
@@ -403,11 +409,11 @@ pub struct SyncJobFields {
     #[arg(long)]
     #[serde(default)]
     pub remote_ns: Option<String>,
-    /// Calendar event in the server's zone, e.g. `05:30` or `daily`.
+    #[orca(description = "Calendar event in the server's zone, e.g. `05:30` or `daily`.")]
     #[arg(long)]
     #[serde(default)]
     pub schedule: Option<String>,
-    /// `pull` or `push`.
+    #[orca(description = "`pull` or `push`.")]
     #[arg(long)]
     #[serde(default)]
     pub sync_direction: Option<String>,
@@ -429,8 +435,9 @@ pub struct SyncJobFields {
     #[arg(long)]
     #[serde(default)]
     pub comment: Option<String>,
-    /// Group filter (`type:vm`, `group:vm/111`, `regex:…`). Repeatable;
-    /// replaces the whole list.
+    #[orca(
+        description = "Group filter (`type:vm`, `group:vm/111`, `regex:…`). Repeatable; replaces the whole list."
+    )]
     #[arg(long = "group-filter")]
     #[serde(default)]
     pub group_filter: Vec<String>,
@@ -475,8 +482,9 @@ pub struct SyncJobCreateArgs {
     pub execute: bool,
 }
 
-/// Create a sync job. Requires `store` and `remote_store`. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278e-7ccd-9071-16b589dcb299",
+    description = "Create a sync job. Requires `store` and `remote_store`. Dry-run by default.",
     domain = "pbs",
     verb = "sync_job.create",
     role = "admin",
@@ -513,7 +521,7 @@ pub struct SyncJobUpdateArgs {
     #[command(flatten)]
     #[serde(flatten)]
     pub fields: SyncJobFields,
-    /// PBS keys to unset (kebab-case, e.g. `schedule`, `transfer-last`).
+    #[orca(description = "PBS keys to unset (kebab-case, e.g. `schedule`, `transfer-last`).")]
     #[arg(long = "clear")]
     #[serde(default)]
     pub clear: Vec<String>,
@@ -522,8 +530,9 @@ pub struct SyncJobUpdateArgs {
     pub execute: bool,
 }
 
-/// Change a sync job; only fields that differ are sent. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278e-7067-945f-1f374198675c",
+    description = "Change a sync job; only fields that differ are sent. Dry-run by default.",
     domain = "pbs",
     verb = "sync_job.update",
     role = "admin",
@@ -559,8 +568,9 @@ pub struct JobRunArgs {
     pub execute: bool,
 }
 
-/// Start a sync job now. Returns the task UPID on execute.
 #[orca_tool(
+    id = "01a267d5-278e-72d3-80b2-a23248bb5bc4",
+    description = "Start a sync job now. Returns the task UPID on execute.",
     domain = "pbs",
     verb = "sync_job.run",
     role = "admin",
@@ -586,8 +596,13 @@ pub async fn pbs_sync_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change>
 // pbs.verify_job.*
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Verify jobs with next/last run in UTC and local time.
-#[orca_tool(domain = "pbs", verb = "verify_job.list", role = "read")]
+#[orca_tool(
+    id = "01a267d5-278e-7d8c-bcfa-4e1bed07ec04",
+    domain = "pbs",
+    verb = "verify_job.list",
+    role = "read",
+    description = "Verify jobs with next/last run in UTC and local time."
+)]
 pub async fn pbs_verify_job_list(args: JobListArgs, _ctx: &ToolCtx) -> Result<JobListOutput> {
     list(
         Kind::Verify,
@@ -610,11 +625,11 @@ pub struct VerifyJobFields {
     #[arg(long)]
     #[serde(default)]
     pub schedule: Option<String>,
-    /// Skip snapshots whose last verification passed and is not outdated.
+    #[orca(description = "Skip snapshots whose last verification passed and is not outdated.")]
     #[arg(long)]
     #[serde(default)]
     pub ignore_verified: Option<bool>,
-    /// Days after which a passed verification counts as outdated.
+    #[orca(description = "Days after which a passed verification counts as outdated.")]
     #[arg(long)]
     #[serde(default)]
     pub outdated_after: Option<u64>,
@@ -664,8 +679,9 @@ pub struct VerifyJobCreateArgs {
     pub execute: bool,
 }
 
-/// Create a verify job. Requires `store`. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278e-7986-8b91-bffd570b120e",
+    description = "Create a verify job. Requires `store`. Dry-run by default.",
     domain = "pbs",
     verb = "verify_job.create",
     role = "admin",
@@ -702,7 +718,7 @@ pub struct VerifyJobUpdateArgs {
     #[command(flatten)]
     #[serde(flatten)]
     pub fields: VerifyJobFields,
-    /// PBS keys to unset (kebab-case).
+    #[orca(description = "PBS keys to unset (kebab-case).")]
     #[arg(long = "clear")]
     #[serde(default)]
     pub clear: Vec<String>,
@@ -711,8 +727,9 @@ pub struct VerifyJobUpdateArgs {
     pub execute: bool,
 }
 
-/// Change a verify job; only fields that differ are sent. Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278e-7fcf-aa91-319c8f98605c",
+    description = "Change a verify job; only fields that differ are sent. Dry-run by default.",
     domain = "pbs",
     verb = "verify_job.update",
     role = "admin",
@@ -735,8 +752,9 @@ pub async fn pbs_verify_job_update(args: VerifyJobUpdateArgs, ctx: &ToolCtx) -> 
     .await
 }
 
-/// Start a verify job now. Returns the task UPID on execute.
 #[orca_tool(
+    id = "01a267d5-278e-754f-814b-b89572878170",
+    description = "Start a verify job now. Returns the task UPID on execute.",
     domain = "pbs",
     verb = "verify_job.run",
     role = "admin",
@@ -771,10 +789,9 @@ pub fn ensure_steps(
     }
 }
 
-/// Create the verify job, or bring an existing one to the given fields; only
-/// differing fields are sent and an in-sync job is a no-op. Requires `store`.
-/// Dry-run by default.
 #[orca_tool(
+    id = "01a267d5-278e-74bb-a9fa-00c522b9d6e8",
+    description = "Create the verify job, or bring an existing one to the given fields; only differing fields are sent and an in-sync job is a no-op. Requires `store`. Dry-run by default.",
     domain = "pbs",
     verb = "verify_job.ensure",
     role = "admin",

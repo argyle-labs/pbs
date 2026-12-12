@@ -112,28 +112,27 @@ pub async fn connect_named(endpoint: Option<&str>) -> Result<(String, PbsClient)
 pub struct PbsCreateArgs {
     #[arg(long)]
     pub name: String,
-    /// API token id, `user@realm!tokenid` (e.g. `root@pam!orca`).
+    #[orca(description = "API token id, `user@realm!tokenid` (e.g. `root@pam!orca`).")]
     #[arg(long)]
-    #[serde(alias = "token_id")]
     pub token_id: String,
-    /// Orca secret `pbs.<name>.staged` holding the API token secret, written
-    /// first with `orca secrets upsert --name pbs.<name>.staged --value-stdin`
-    /// so the value never appears on a command line. It is copied to
-    /// `pbs.<name>.token_secret` and the staged copy is deleted.
+    #[orca(
+        description = "Orca secret `pbs.<name>.staged` holding the API token secret, written first with `orca secrets upsert --name pbs.<name>.staged --value-stdin` so the value never appears on a command line. It is copied to `pbs.<name>.token_secret` and the staged copy is deleted."
+    )]
     #[arg(long)]
-    #[serde(alias = "token_secret_ref")]
     pub token_secret_ref: String,
-    /// SHA-256 fingerprint of the PBS certificate (`AA:BB:…`). Pins TLS to
-    /// that certificate; the usual choice for PBS's self-signed cert.
+    #[orca(
+        description = "SHA-256 fingerprint of the PBS certificate (`AA:BB:…`). Pins TLS to that certificate; the usual choice for PBS's self-signed cert."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub fingerprint: Option<String>,
-    /// Skip TLS verification entirely. Ignored when `fingerprint` is set.
+    #[orca(description = "Skip TLS verification entirely. Ignored when `fingerprint` is set.")]
     #[arg(long)]
     #[serde(default)]
     pub insecure: bool,
-    /// Reachable path(s), tried in order. Repeatable: `--route kind=url`,
-    /// e.g. `--route lan_v4=https://10.0.0.5:8007`.
+    #[orca(
+        description = "Reachable path(s), tried in order. Repeatable: `--route kind=url`, e.g. `--route lan_v4=https://10.0.0.5:8007`."
+    )]
     #[arg(long = "route", value_parser = route::parse_route, action = clap::ArgAction::Append)]
     #[serde(default)]
     pub routes: Vec<Route>,
@@ -194,9 +193,12 @@ fn store_secrets(name: &str, token_secret: Option<&str>, fp: Option<&Fingerprint
     Ok(())
 }
 
-/// Register a PBS endpoint. The token secret is read from an orca secret
-/// reference and kept in the secrets domain, never on the row.
-#[orca_tool(domain = "pbs", verb = "create")]
+#[orca_tool(
+    id = "01a267d5-278d-7e94-b52d-407978f4504c",
+    domain = "pbs",
+    verb = "create",
+    description = "Register a PBS endpoint. The token secret is read from an orca secret reference and kept in the secrets domain, never on the row."
+)]
 async fn pbs_create(args: PbsCreateArgs, _ctx: &ToolCtx) -> Result<PbsCreateOutput> {
     validate_name(&args.name)?;
     validate_token_id(&args.token_id)?;
@@ -233,21 +235,22 @@ pub struct PbsUpdateArgs {
     #[arg(long)]
     pub name: String,
     #[arg(long)]
-    #[serde(default, alias = "token_id")]
+    #[serde(default)]
     pub token_id: Option<String>,
-    /// Replace the stored token secret with the value of orca secret
-    /// `pbs.<name>.staged` (see `pbs.create`); the staged copy is deleted.
+    #[orca(
+        description = "Replace the stored token secret with the value of orca secret `pbs.<name>.staged` (see `pbs.create`); the staged copy is deleted."
+    )]
     #[arg(long)]
-    #[serde(default, alias = "token_secret_ref")]
+    #[serde(default)]
     pub token_secret_ref: Option<String>,
-    /// Replace the TLS pin. An empty string removes it.
+    #[orca(description = "Replace the TLS pin. An empty string removes it.")]
     #[arg(long)]
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[arg(long)]
     #[serde(default)]
     pub insecure: Option<bool>,
-    /// Replace the reachable-path set. Omit to leave routes unchanged.
+    #[orca(description = "Replace the reachable-path set. Omit to leave routes unchanged.")]
     #[arg(long = "route", value_parser = route::parse_route, action = clap::ArgAction::Append)]
     #[serde(default)]
     pub routes: Vec<Route>,
@@ -264,9 +267,12 @@ pub struct PbsUpdateOutput {
     pub applied: Vec<String>,
 }
 
-/// Patch a PBS endpoint. Everything is validated before the first write. A new
-/// token secret is written before the row, then the row, then the pin.
-#[orca_tool(domain = "pbs", verb = "update")]
+#[orca_tool(
+    id = "01a267d5-278d-7939-a7d2-6a4aedad4765",
+    domain = "pbs",
+    verb = "update",
+    description = "Patch a PBS endpoint. Everything is validated before the first write. A new token secret is written before the row, then the row, then the pin."
+)]
 async fn pbs_update(args: PbsUpdateArgs, _ctx: &ToolCtx) -> Result<PbsUpdateOutput> {
     validate_name(&args.name)?;
     let token_secret = args
@@ -371,9 +377,12 @@ pub struct PbsDeleteOutput {
     pub secrets_removed: Vec<String>,
 }
 
-/// Remove a PBS endpoint and its stored secrets. The token itself stays on
-/// the PBS server.
-#[orca_tool(domain = "pbs", verb = "delete")]
+#[orca_tool(
+    id = "01a267d5-278e-7e2b-9ea8-df5ad23f7dad",
+    domain = "pbs",
+    verb = "delete",
+    description = "Remove a PBS endpoint and its stored secrets. The token itself stays on the PBS server."
+)]
 async fn pbs_delete(args: PbsDeleteArgs, _ctx: &ToolCtx) -> Result<PbsDeleteOutput> {
     validate_name(&args.name)?;
     let changed = endpoint_db::remove(&args.name)?;
