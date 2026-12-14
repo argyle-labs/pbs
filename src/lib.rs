@@ -210,6 +210,7 @@ impl ServiceBackend for PbsBackend {
                     // config and merged by the deploy target, not hardcoded here.
                     ports: vec![format!("{}:8007", routes.publish_port(8007))],
                     loopback_publish: false,
+                    ..Default::default()
                 }),
                 Runtime::Lxc | Runtime::Vm => {
                     Err(ServiceError::unimplemented("pbs.workload_spec (lxc/vm)"))
