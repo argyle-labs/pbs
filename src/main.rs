@@ -22,5 +22,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
             pbs::config_backup::backend_def(),
             Box::new(pbs::config_backup::dispatcher),
         )
-        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
+        .serve()
 }
