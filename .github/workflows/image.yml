@@ -30,12 +30,17 @@ on:
     paths:
       - "docker/**"
       - ".github/workflows/image.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docker/**"
+      - ".github/workflows/image.yml"
 
 env:
   IMAGE_NAME: argyle-labs/pbs
-  # `inputs` is only populated for workflow_dispatch; on a push event it is
-  # empty, which previously skipped both logins while still attempting a push.
-  PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
+  # Pull requests build and smoke-test only; `inputs` is empty outside
+  # workflow_dispatch.
+  PUSH: ${{ github.event_name == 'push' || inputs.push }}
   TAG: ${{ inputs.tag || '4.2' }}
 
 jobs:
@@ -69,6 +74,7 @@ jobs:
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
       - name: Assemble tags
+        if: ${{ env.PUSH == 'true' }}
         id: tags
         run: |
           TAGS=""
@@ -103,8 +109,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Prove PBS actually starts BEFORE publishing, so a broken image is never
-      # exposed to consumers. Both daemons must come up for /ping to answer.
+      # Prove PBS actually starts. Runs on pull requests and manual runs only:
+      # main requires an up-to-date branch, so a push publishes exactly the
+      # tree its pull request smoke-tested. Both daemons must come up for /ping
+      # to answer.
       # Probe from INSIDE the container. The job itself runs in a container on
       # the Gitea runner, so `-p 8007:8007` publishes on the docker HOST, not in
       # this job's network namespace — a localhost probe from here can never
@@ -112,6 +120,7 @@ jobs:
       # container's own netns tests the thing we actually care about (does PBS
       # serve?) and makes no assumption about runner topology.
       - name: Smoke test
+        if: ${{ github.event_name != 'push' }}
         run: |
           docker run -d --name pbs-smoke \
             --tmpfs /run/proxmox-backup:rw,nosuid,nodev,mode=0755 \
