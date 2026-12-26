@@ -407,7 +407,7 @@ pub fn namespace_create_steps(store: &str, existing: &[Namespace], ns: &str) -> 
     execute_gated = false
 )]
 pub async fn pbs_namespace_create(args: NamespaceCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.namespace.create", ctx.caller().as_ref())?;
+    require_admin("pbs.namespace.create", ctx)?;
     const TOOL: &str = "pbs.namespace.create";
     api::validate_ns(&args.ns)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
@@ -418,7 +418,7 @@ pub async fn pbs_namespace_create(args: NamespaceCreateArgs, ctx: &ToolCtx) -> R
         TOOL,
         &args,
         args.execute,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &c,
         summary,
         steps,
@@ -464,10 +464,10 @@ pub struct NamespaceDeleteArgs {
     execute_gated = false
 )]
 pub async fn pbs_namespace_delete(args: NamespaceDeleteArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.namespace.delete", ctx.caller().as_ref())?;
+    require_admin("pbs.namespace.delete", ctx)?;
     api::validate_ns(&args.ns)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    namespace_delete(&c, &args, ctx.caller().as_ref()).await
+    namespace_delete(&c, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn namespace_delete(

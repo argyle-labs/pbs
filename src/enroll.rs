@@ -598,10 +598,10 @@ pub struct HostEnrollOutput {
     execute_gated = false
 )]
 pub async fn pbs_host_enroll(args: HostEnrollArgs, ctx: &ToolCtx) -> Result<HostEnrollOutput> {
-    require_caller_admin("pbs.host.enroll", ctx.caller().as_ref())?;
+    require_admin("pbs.host.enroll", ctx)?;
     let id = Identity::new(&args.host, &args.datastore)?;
     let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    enroll(&ep, &c, &id, &args, ctx.caller().as_ref()).await
+    enroll(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn enroll(
@@ -714,10 +714,10 @@ pub struct HostRevokeOutput {
     execute_gated = false
 )]
 pub async fn pbs_host_revoke(args: HostRevokeArgs, ctx: &ToolCtx) -> Result<HostRevokeOutput> {
-    require_caller_admin("pbs.host.revoke", ctx.caller().as_ref())?;
+    require_admin("pbs.host.revoke", ctx)?;
     let id = Identity::new(&args.host, &args.datastore)?;
     let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    revoke(&ep, &c, &id, &args, ctx.caller().as_ref()).await
+    revoke(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn revoke(

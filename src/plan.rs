@@ -501,15 +501,22 @@ mod admin_gate_tests {
         }
     }
 
-    /// Every admin verb refuses a dry run from a non-admin, and from a call with
-    /// no caller identity, before it reads anything.
+    /// Every admin verb refuses a dry run from a non-admin, from a call with no
+    /// caller identity, and from a relayed call whose only identity is the
+    /// host's own, before it reads anything.
     #[tokio::test]
     async fn every_admin_verb_refuses_a_non_admin_dry_run() {
         macro_rules! refused {
             ($f:path, $verb:literal) => {
+                let mut relayed =
+                    crate::endpoint::test_store::ctx().with_auth(crate::plan::admin());
+                relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
+                    "peer".into(),
+                ));
                 for ctx in [
                     crate::endpoint::test_store::ctx(),
                     crate::endpoint::test_store::ctx().with_auth(user()),
+                    relayed,
                 ] {
                     let err = $f(Default::default(), &ctx).await.err().expect($verb);
                     let msg = err.to_string();

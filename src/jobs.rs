@@ -315,7 +315,7 @@ async fn mutate<A: Serialize>(
         args,
         id,
         execute,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         with_digest,
         build,
     )
@@ -491,7 +491,7 @@ pub struct SyncJobCreateArgs {
     execute_gated = false
 )]
 pub async fn pbs_sync_job_create(args: SyncJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.sync_job.create", ctx.caller().as_ref())?;
+    require_admin("pbs.sync_job.create", ctx)?;
     if args.fields.store.is_none() || args.fields.remote_store.is_none() {
         bail!("pbs.sync_job.create needs store and remote_store");
     }
@@ -539,7 +539,7 @@ pub struct SyncJobUpdateArgs {
     execute_gated = false
 )]
 pub async fn pbs_sync_job_update(args: SyncJobUpdateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.sync_job.update", ctx.caller().as_ref())?;
+    require_admin("pbs.sync_job.update", ctx)?;
     let fields = args.fields.to_map();
     mutate(
         "pbs.sync_job.update",
@@ -577,7 +577,7 @@ pub struct JobRunArgs {
     execute_gated = false
 )]
 pub async fn pbs_sync_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.sync_job.run", ctx.caller().as_ref())?;
+    require_admin("pbs.sync_job.run", ctx)?;
     mutate(
         "pbs.sync_job.run",
         Kind::Sync,
@@ -688,7 +688,7 @@ pub struct VerifyJobCreateArgs {
     execute_gated = false
 )]
 pub async fn pbs_verify_job_create(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.verify_job.create", ctx.caller().as_ref())?;
+    require_admin("pbs.verify_job.create", ctx)?;
     if args.fields.store.is_none() {
         bail!("pbs.verify_job.create needs store");
     }
@@ -736,7 +736,7 @@ pub struct VerifyJobUpdateArgs {
     execute_gated = false
 )]
 pub async fn pbs_verify_job_update(args: VerifyJobUpdateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.verify_job.update", ctx.caller().as_ref())?;
+    require_admin("pbs.verify_job.update", ctx)?;
     let fields = args.fields.to_map();
     mutate(
         "pbs.verify_job.update",
@@ -761,7 +761,7 @@ pub async fn pbs_verify_job_update(args: VerifyJobUpdateArgs, ctx: &ToolCtx) -> 
     execute_gated = false
 )]
 pub async fn pbs_verify_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.verify_job.run", ctx.caller().as_ref())?;
+    require_admin("pbs.verify_job.run", ctx)?;
     mutate(
         "pbs.verify_job.run",
         Kind::Verify,
@@ -798,7 +798,7 @@ pub fn ensure_steps(
     execute_gated = false
 )]
 pub async fn pbs_verify_job_ensure(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_caller_admin("pbs.verify_job.ensure", ctx.caller().as_ref())?;
+    require_admin("pbs.verify_job.ensure", ctx)?;
     if args.fields.store.is_none() {
         bail!("pbs.verify_job.ensure needs store");
     }

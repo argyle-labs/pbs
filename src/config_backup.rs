@@ -2401,8 +2401,8 @@ pub async fn pbs_config_restore(
     args: ConfigRestoreArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRestoreOutput> {
-    require_caller_admin("pbs.config_restore", ctx.caller().as_ref())?;
-    config_restore(&args, ctx.caller().as_ref())
+    require_admin("pbs.config_restore", ctx)?;
+    config_restore(&args, ctx.relay_caller().as_ref())
 }
 
 fn config_restore(
@@ -2530,8 +2530,12 @@ pub async fn pbs_config_recover(
     args: ConfigRecoverArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRecoverOutput> {
-    require_caller_admin("pbs.config_recover", ctx.caller().as_ref())?;
-    config_recover(&PbsConfigKind::from_env(), &args, ctx.caller().as_ref())
+    require_admin("pbs.config_recover", ctx)?;
+    config_recover(
+        &PbsConfigKind::from_env(),
+        &args,
+        ctx.relay_caller().as_ref(),
+    )
 }
 
 fn config_recover(
