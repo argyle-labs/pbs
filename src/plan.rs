@@ -125,21 +125,6 @@ pub enum Change {
     Applied(Applied),
 }
 
-/// Fail closed: an admin verb, dry run included, needs an identified admin caller.
-pub fn require_admin(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    match caller {
-        Some(c) if c.role == "admin" => Ok(()),
-        Some(c) => bail!(
-            "{tool}: requires role 'admin' (dry run included); caller '{}' has '{}'",
-            c.username,
-            c.role
-        ),
-        None => bail!(
-            "{tool}: refused: the call carries no caller identity, so admin cannot be verified"
-        ),
-    }
-}
-
 pub fn plan<A: Serialize>(
     tool: &str,
     args: &A,
@@ -297,7 +282,7 @@ pub async fn plan_or_apply<A: Serialize>(
     mut notes: Vec<String>,
     confirmed: Option<&[String]>,
 ) -> Result<Change> {
-    require_admin(tool, caller)?;
+    require_caller_admin(tool, caller)?;
     if !execute {
         return Ok(Change::Plan(plan(tool, args, summary, &steps, &notes)?));
     }
@@ -357,18 +342,6 @@ mod tests {
             )
             .sensitive(),
         ]
-    }
-
-    #[test]
-    fn execute_needs_an_admin_identity() {
-        assert!(require_admin("t", None).is_err());
-        let mut c = admin();
-        c.role = "read".into();
-        assert!(require_admin("t", Some(&c))
-            .unwrap_err()
-            .to_string()
-            .contains("role 'admin'"));
-        assert!(require_admin("t", Some(&admin())).is_ok());
     }
 
     #[tokio::test]
@@ -528,20 +501,27 @@ mod admin_gate_tests {
         }
     }
 
-    /// Every admin verb refuses a dry run from a non-admin, and from a call with
-    /// no caller identity, before it reads anything.
+    /// Every admin verb refuses a dry run from a non-admin, from a call with no
+    /// caller identity, and from a relayed call whose only identity is the
+    /// host's own, before it reads anything.
     #[tokio::test]
     async fn every_admin_verb_refuses_a_non_admin_dry_run() {
         macro_rules! refused {
             ($f:path, $verb:literal) => {
+                let mut relayed =
+                    crate::endpoint::test_store::ctx().with_auth(crate::plan::admin());
+                relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
+                    "peer".into(),
+                ));
                 for ctx in [
                     crate::endpoint::test_store::ctx(),
                     crate::endpoint::test_store::ctx().with_auth(user()),
+                    relayed,
                 ] {
                     let err = $f(Default::default(), &ctx).await.err().expect($verb);
                     let msg = err.to_string();
                     assert!(
-                        msg.contains($verb) && msg.contains("admin"),
+                        msg.contains($verb) && msg.contains("permission denied"),
                         "{}: {msg}",
                         $verb
                     );

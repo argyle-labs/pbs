@@ -35,8 +35,6 @@ use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::{self, Value};
 
-use crate::plan;
-
 pub const KIND: &str = "pbs-config";
 const BACKUP_PREFIX: &str = "pbs.__backup_pbs_config";
 
@@ -2403,8 +2401,8 @@ pub async fn pbs_config_restore(
     args: ConfigRestoreArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRestoreOutput> {
-    crate::plan::require_admin("pbs.config_restore", ctx.caller().as_ref())?;
-    config_restore(&args, ctx.caller().as_ref())
+    require_admin("pbs.config_restore", ctx)?;
+    config_restore(&args, ctx.relay_caller().as_ref())
 }
 
 fn config_restore(
@@ -2449,7 +2447,7 @@ fn config_restore(
             plan: Some(plan),
         });
     }
-    plan::require_admin(TOOL, caller)?;
+    require_caller_admin(TOOL, caller)?;
     if !blockers.is_empty() {
         bail!("{TOOL}: refusing: {}", blockers.join("; "));
     }
@@ -2532,8 +2530,12 @@ pub async fn pbs_config_recover(
     args: ConfigRecoverArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRecoverOutput> {
-    crate::plan::require_admin("pbs.config_recover", ctx.caller().as_ref())?;
-    config_recover(&PbsConfigKind::from_env(), &args, ctx.caller().as_ref())
+    require_admin("pbs.config_recover", ctx)?;
+    config_recover(
+        &PbsConfigKind::from_env(),
+        &args,
+        ctx.relay_caller().as_ref(),
+    )
 }
 
 fn config_recover(
@@ -2574,7 +2576,7 @@ fn config_recover(
             plan: Some(plan),
         });
     }
-    plan::require_admin(TOOL, caller)?;
+    require_caller_admin(TOOL, caller)?;
     kind.ensure_stopped(&args.instance)?;
     let done = recover(&live, &args.instance, kind.data_root(), finish, payload)?;
     Ok(ConfigRecoverOutput {
@@ -3302,7 +3304,7 @@ mod tests {
             payload: payload.map(|p| p.display().to_string()),
             execute,
         };
-        let admin = plan::admin();
+        let admin = crate::plan::admin();
 
         let out = config_recover(&kind, &args(None, false), None).unwrap();
         assert_eq!(out.slot.as_deref(), Some(slot.as_str()));
@@ -3664,7 +3666,7 @@ mod tests {
         assert!(config_recover(&kind, &args("rollback", true), None).is_err());
 
         container(tmp.path(), "abc", pbs_state(true));
-        let admin = plan::admin();
+        let admin = crate::plan::admin();
         assert!(config_recover(&kind, &args("rollback", true), Some(&admin)).is_err());
         container(tmp.path(), "abc", pbs_state(false));
         config_recover(&kind, &args("rollback", true), Some(&admin)).unwrap();
@@ -3908,7 +3910,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let dest = scratch.path().join("drill");
         let err = config_restore(&restore_args(&payload, &dest, true), None).unwrap_err();
-        assert!(err.to_string().contains("no caller identity"), "{err}");
+        assert!(err.to_string().contains("permission denied"), "{err}");
         assert!(!dest.exists());
     }
 
@@ -3917,8 +3919,11 @@ mod tests {
         let (_store, payload) = stored();
         let scratch = tempfile::tempdir().unwrap();
         let dest = scratch.path().join("drill");
-        let out =
-            config_restore(&restore_args(&payload, &dest, true), Some(&plan::admin())).unwrap();
+        let out = config_restore(
+            &restore_args(&payload, &dest, true),
+            Some(&crate::plan::admin()),
+        )
+        .unwrap();
         assert!(!out.dry_run);
         assert!(out.verification.ok());
         assert_eq!(out.verification.tokens, ["root@pam!orca"]);
@@ -3936,7 +3941,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let err = config_restore(
             &restore_args(&payload, scratch.path(), true),
-            Some(&plan::admin()),
+            Some(&crate::plan::admin()),
         )
         .unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");

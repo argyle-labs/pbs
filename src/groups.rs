@@ -277,9 +277,9 @@ pub fn group_delete_steps(
     execute_gated = false
 )]
 pub async fn pbs_group_delete(args: GroupDeleteArgs, ctx: &ToolCtx) -> Result<Change> {
-    crate::plan::require_admin("pbs.group.delete", ctx.caller().as_ref())?;
+    require_admin("pbs.group.delete", ctx)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    group_delete(&c, &args, ctx.caller().as_ref()).await
+    group_delete(&c, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn group_delete(
@@ -301,7 +301,7 @@ async fn group_delete(
         args.all_datastores,
     );
     if args.execute {
-        plan::require_admin(TOOL, caller)?;
+        require_caller_admin(TOOL, caller)?;
         plan::refuse_drifted(TOOL, &steps, &args.items)?;
     }
     let summary = format!("delete group {}/{}", args.backup_type, args.backup_id);
@@ -571,9 +571,9 @@ pub fn prune_steps(
     description = "Prune snapshots per group. Keeps the last 10 by default (the fleet policy). The plan comes from PBS's own prune dry run. Freed chunks are reclaimed by the next GC. Dry-run by default."
 )]
 pub async fn pbs_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<Change> {
-    crate::plan::require_admin("pbs.prune", ctx.caller().as_ref())?;
+    require_admin("pbs.prune", ctx)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    prune(&c, &args, ctx.caller().as_ref()).await
+    prune(&c, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn prune(
@@ -733,7 +733,7 @@ pub struct GcRunArgs {
     description = "Start garbage collection on a datastore. Returns the task UPID on execute."
 )]
 pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    crate::plan::require_admin("pbs.gc.run", ctx.caller().as_ref())?;
+    require_admin("pbs.gc.run", ctx)?;
     const TOOL: &str = "pbs.gc.run";
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let status = api::gc_status(&c, &args.datastore).await?;
@@ -755,7 +755,7 @@ pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
         TOOL,
         &args,
         args.execute,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &c,
         summary,
         steps,
