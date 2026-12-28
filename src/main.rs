@@ -15,7 +15,6 @@ use pbs::{config_backup as _, endpoint as _, enroll as _, groups as _, jobs as _
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("pbs")
-        .version(env!("CARGO_PKG_VERSION"))
         .tools(["pbs."])
         .service(PbsBackend::new(pbs::PROVIDER))
         .backend(
