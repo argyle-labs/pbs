@@ -7,10 +7,15 @@ name: Image
 #
 # Gitea is the primary remote; GitHub is the mirror. Registry coordinates come
 # from the ORG-level `CI_REGISTRY` var + `CI_REGISTRY_USER`/`CI_REGISTRY_TOKEN`
-# secrets that every argyle-labs repo already shares; ghcr uses `GH_TOKEN`
+# secrets that every argyle-labs repo already shares; ghcr uses `GHCR_TOKEN` (packages-only)
 # (on a Gitea runner the built-in token is a *Gitea* token and cannot auth to
 # ghcr). Each push is gated on its credential existing, so a run degrades to the
 # registry it can reach instead of failing.
+#
+# The image is built and smoke-tested exactly once, on the pull request, and
+# pushed as `tree-<git tree hash>`. Merging to main never rebuilds: main blocks
+# outdated merges, so the merge commit's tree equals the PR head's tree and the
+# promote job copies that manifest registry-side to the release tag.
 
 on:
   workflow_dispatch:
@@ -36,66 +41,63 @@ on:
       - "docker/**"
       - ".github/workflows/image.yml"
 
+permissions:
+  contents: read
+
 env:
   IMAGE_NAME: argyle-labs/pbs
-  # Pull requests build and smoke-test only; `inputs` is empty outside
-  # workflow_dispatch.
-  PUSH: ${{ github.event_name == 'push' || inputs.push }}
-  TAG: ${{ inputs.tag || '4.2' }}
+  RELEASE_TAG: "4.2"
 
 jobs:
-  image:
+  build:
+    if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-latest
     env:
-      # Step `if:` can't read `secrets`; job env can.
-      HAS_GH_TOKEN: ${{ secrets.GH_TOKEN != '' }}
+      HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
+      HAS_CI_REGISTRY: ${{ vars.CI_REGISTRY != '' }}
+      PUSH: ${{ github.event_name == 'pull_request' || inputs.push }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Resolve tag
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            echo "TAG=tree-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          else
+            echo "TAG=${{ inputs.tag }}" >> "$GITHUB_ENV"
+          fi
 
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to ghcr.io
-        if: ${{ env.PUSH == 'true' && env.HAS_GH_TOKEN == 'true' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN == 'true' }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
-          password: ${{ secrets.GH_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Log in to Gitea registry
-        if: ${{ env.PUSH == 'true' && vars.CI_REGISTRY != '' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_CI_REGISTRY == 'true' }}
         uses: docker/login-action@v3
         with:
           registry: ${{ vars.CI_REGISTRY }}
           username: ${{ secrets.CI_REGISTRY_USER }}
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
-      - name: Assemble tags
-        if: ${{ env.PUSH == 'true' }}
-        id: tags
+      - name: Require a registry
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN != 'true' && env.HAS_CI_REGISTRY != 'true' }}
         run: |
-          TAGS=""
-          if [ "$HAS_GH_TOKEN" = true ]; then
-            TAGS="ghcr.io/${IMAGE_NAME}:${TAG}"
-          fi
-          if [ -n "${{ vars.CI_REGISTRY }}" ]; then
-            [ -n "$TAGS" ] && TAGS="${TAGS},"
-            TAGS="${TAGS}${{ vars.CI_REGISTRY }}/${IMAGE_NAME}:${TAG}"
-          fi
-          if [ -z "$TAGS" ]; then
-            echo "No registry credentials available — nothing to publish." >&2
-            exit 1
-          fi
-          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "Publishing: ${TAGS}"
+          echo "No registry credentials available — nothing to publish." >&2
+          exit 1
 
-      # Build ONCE into the local daemon. Pushing is deliberately separate: a
-      # single buildx invocation carrying both tags pushes atomically, so one
-      # registry rejecting the token aborts the other too — which is how a ghcr
-      # scope error previously stopped the image reaching Gitea at all.
+      # Pushes are separate per registry so one rejecting its token cannot
+      # abort the other.
       - name: Build
         uses: docker/build-push-action@v6
         with:
@@ -109,18 +111,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Prove PBS actually starts. Runs on pull requests and manual runs only:
-      # main requires an up-to-date branch, so a push publishes exactly the
-      # tree its pull request smoke-tested. Both daemons must come up for /ping
-      # to answer.
-      # Probe from INSIDE the container. The job itself runs in a container on
-      # the Gitea runner, so `-p 8007:8007` publishes on the docker HOST, not in
-      # this job's network namespace — a localhost probe from here can never
-      # reach it regardless of whether PBS is healthy. Exec'ing into the
-      # container's own netns tests the thing we actually care about (does PBS
-      # serve?) and makes no assumption about runner topology.
+      # Probed from inside the container: the job runs in a container on the
+      # Gitea runner, so a published port lands on the docker host, not here.
       - name: Smoke test
-        if: ${{ github.event_name != 'push' }}
         run: |
           docker run -d --name pbs-smoke \
             --tmpfs /run/proxmox-backup:rw,nosuid,nodev,mode=0755 \
@@ -128,13 +121,11 @@ jobs:
           for i in $(seq 1 60); do
             if docker exec pbs-smoke curl -fsk https://127.0.0.1:8007/api2/json/ping >/dev/null 2>&1; then
               echo "PBS answered after ~$((i*2))s"
-              # Both daemons must be up with the right identities, not just one.
               docker exec pbs-smoke ps -eo user,comm | grep proxmox-backup
               docker exec pbs-smoke ps -eo user,comm | grep -q '^root .*proxmox-backup' \
                 || { echo "api not running as root"; exit 1; }
               docker exec pbs-smoke ps -eo user,comm | grep -q '^backup .*proxmox-backup' \
                 || { echo "proxy not running as backup"; exit 1; }
-              # A missing tmpfs degrades traffic control silently — fail on it.
               if docker logs pbs-smoke 2>&1 | grep -q 'not on tmpfs'; then
                 echo "traffic control degraded: /run/proxmox-backup not tmpfs"; exit 1
               fi
@@ -145,15 +136,72 @@ jobs:
           echo "PBS never answered"; docker logs pbs-smoke; docker rm -f pbs-smoke; exit 1
 
       - name: Push to Gitea registry
-        if: ${{ env.PUSH == 'true' && vars.CI_REGISTRY != '' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_CI_REGISTRY == 'true' }}
         run: |
           REF="${{ vars.CI_REGISTRY }}/${IMAGE_NAME}:${TAG}"
           docker tag pbs:ci "$REF"
           docker push "$REF"
 
       - name: Push to ghcr.io
-        if: ${{ env.PUSH == 'true' && env.HAS_GH_TOKEN == 'true' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN == 'true' }}
         run: |
           REF="ghcr.io/${IMAGE_NAME}:${TAG}"
           docker tag pbs:ci "$REF"
           docker push "$REF"
+
+  promote:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    env:
+      HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
+      HAS_CI_REGISTRY: ${{ vars.CI_REGISTRY != '' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve candidate
+        run: echo "CANDIDATE=tree-$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: ${{ env.HAS_GHCR_TOKEN == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GHCR_TOKEN }}
+
+      - name: Log in to Gitea registry
+        if: ${{ env.HAS_CI_REGISTRY == 'true' }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.CI_REGISTRY }}
+          username: ${{ secrets.CI_REGISTRY_USER }}
+          password: ${{ secrets.CI_REGISTRY_TOKEN }}
+
+      - name: Promote candidate
+        env:
+          CI_REGISTRY: ${{ vars.CI_REGISTRY }}
+        run: |
+          REGISTRIES=""
+          [ "$HAS_CI_REGISTRY" = true ] && REGISTRIES="$CI_REGISTRY"
+          [ "$HAS_GHCR_TOKEN" = true ] && REGISTRIES="$REGISTRIES ghcr.io"
+          if [ -z "$REGISTRIES" ]; then
+            echo "No registry credentials available — nothing to promote." >&2
+            exit 1
+          fi
+          for REGISTRY in $REGISTRIES; do
+            SRC="${REGISTRY}/${IMAGE_NAME}:${CANDIDATE}"
+            if ! docker buildx imagetools inspect "$SRC" >/dev/null 2>&1; then
+              echo "::error::Candidate image $SRC not found. It is pushed by the pull request run for this exact tree; re-run that PR's Image workflow. Main never rebuilds." >&2
+              exit 1
+            fi
+          done
+          for REGISTRY in $REGISTRIES; do
+            SRC="${REGISTRY}/${IMAGE_NAME}:${CANDIDATE}"
+            docker buildx imagetools create --tag "${REGISTRY}/${IMAGE_NAME}:${RELEASE_TAG}" "$SRC"
+            echo "Promoted $SRC -> ${REGISTRY}/${IMAGE_NAME}:${RELEASE_TAG}"
+          done
