@@ -51,7 +51,7 @@ pub struct Counts {
 #[orca(
     description = "Garbage-collection result and schedule. `pending_*` are chunks GC found unreferenced but kept because their atime is inside the safety window (24h 5min); they are freed by a later run, not this one."
 )]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct GcStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
