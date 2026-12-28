@@ -139,7 +139,6 @@ pub struct PbsCreateArgs {
 }
 
 #[orca_struct]
-#[derive(Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PbsCreateOutput {
     pub endpoint: EndpointEntry,
@@ -260,7 +259,6 @@ pub struct PbsUpdateArgs {
 }
 
 #[orca_struct]
-#[derive(Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PbsUpdateOutput {
     pub endpoint: EndpointEntry,

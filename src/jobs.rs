@@ -56,7 +56,7 @@ const STATUS_KEYS: [&str; 4] = [
 ];
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct JobView {
     pub id: String,

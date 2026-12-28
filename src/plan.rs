@@ -94,7 +94,6 @@ impl Step {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StepOutcome {
     pub target: String,
@@ -104,7 +103,6 @@ pub struct StepOutcome {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
     #[orca(description = "Always `false`: changes were applied.")]
@@ -118,7 +116,6 @@ pub struct Applied {
 
 #[orca_struct]
 #[orca(description = "A dry-run plan, or the record of what was applied.")]
-#[derive(Debug, Clone)]
 #[serde(untagged)]
 pub enum Change {
     Plan(ExecutionPlan),

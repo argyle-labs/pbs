@@ -19,7 +19,7 @@ pub struct Zones {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct When {
     pub epoch: i64,
     #[orca(description = "`YYYY-MM-DD HH:MM:SS +00:00`.")]
