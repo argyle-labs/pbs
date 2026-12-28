@@ -25,8 +25,8 @@ pub struct Datastore {
     pub maintenance: Option<String>,
 }
 
-#[orca_struct]
-#[derive(Default, PartialEq)]
+#[orca_struct(default)]
+#[derive(PartialEq)]
 pub struct TypeCounts {
     #[serde(default)]
     pub groups: u64,
@@ -34,8 +34,8 @@ pub struct TypeCounts {
     pub snapshots: u64,
 }
 
-#[orca_struct]
-#[derive(Default, PartialEq)]
+#[orca_struct(default)]
+#[derive(PartialEq)]
 pub struct Counts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ct: Option<TypeCounts>,
@@ -47,11 +47,11 @@ pub struct Counts {
     pub other: Option<TypeCounts>,
 }
 
-#[orca_struct]
+#[orca_struct(default)]
 #[orca(
     description = "Garbage-collection result and schedule. `pending_*` are chunks GC found unreferenced but kept because their atime is inside the safety window (24h 5min); they are freed by a later run, not this one."
 )]
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct GcStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
