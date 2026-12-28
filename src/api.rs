@@ -114,7 +114,7 @@ pub struct Namespace {
     pub comment: Option<String>,
 }
 
-#[orca_struct]
+#[orca_struct(verbatim)]
 #[derive(PartialEq)]
 pub struct Task {
     pub upid: String,
@@ -206,7 +206,7 @@ pub struct User {
     pub tokens: Vec<UserToken>,
 }
 
-#[orca_struct]
+#[orca_struct(verbatim)]
 #[derive(PartialEq)]
 pub struct AclEntry {
     pub path: String,
