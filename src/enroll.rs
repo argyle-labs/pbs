@@ -141,7 +141,7 @@ fn require_managed(id: &Identity, user: Option<&User>, adopt: bool) -> Result<()
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Finding {
     pub kind: String,
     pub detail: String,
@@ -572,7 +572,6 @@ pub struct HostEnrollArgs {
 }
 
 #[orca_struct]
-#[derive(Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnrollOutput {
     pub host: String,
@@ -696,7 +695,6 @@ pub struct HostRevokeArgs {
 }
 
 #[orca_struct]
-#[derive(Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HostRevokeOutput {
     pub host: String,

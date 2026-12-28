@@ -481,7 +481,7 @@ fn discard(dir: &Dir, name: &str) -> io::Result<()> {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileEntry {
     #[orca(description = "Path relative to the config directory, `/`-separated.")]
@@ -494,7 +494,7 @@ pub struct FileEntry {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     pub path: String,
@@ -504,7 +504,7 @@ pub struct DirEntry {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub version: u32,
@@ -638,7 +638,7 @@ fn check_rel(p: &str) -> Result<()> {
 
 #[orca_struct]
 #[orca(description = "What a restored config directory would bring back.")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Verification {
     pub files_checked: usize,
@@ -1056,7 +1056,6 @@ struct SwapMarker {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 struct MarkedFile {
     path: String,
@@ -2248,7 +2247,6 @@ pub struct ConfigBackupDetailArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceFiles {
     pub instance: String,
@@ -2266,7 +2264,6 @@ pub struct InstanceFiles {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigBackupDetailOutput {
     pub kind: String,
@@ -2342,7 +2339,6 @@ pub struct ConfigRestoreArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRestoreOutput {
     pub dry_run: bool,
@@ -2500,7 +2496,6 @@ pub struct ConfigRecoverArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRecoverOutput {
     pub dry_run: bool,

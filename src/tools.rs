@@ -120,7 +120,7 @@ pub struct DatastoreHealthArgs {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DatastoreHealth {
     pub datastore: String,
