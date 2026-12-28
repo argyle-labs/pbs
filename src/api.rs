@@ -11,7 +11,7 @@ use crate::client::{encode, PbsClient};
 const NODE: &str = "localhost";
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Datastore {
     pub store: String,
@@ -25,8 +25,8 @@ pub struct Datastore {
     pub maintenance: Option<String>,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[orca_struct(default)]
+#[derive(PartialEq)]
 pub struct TypeCounts {
     #[serde(default)]
     pub groups: u64,
@@ -34,8 +34,8 @@ pub struct TypeCounts {
     pub snapshots: u64,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[orca_struct(default)]
+#[derive(PartialEq)]
 pub struct Counts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ct: Option<TypeCounts>,
@@ -47,11 +47,11 @@ pub struct Counts {
     pub other: Option<TypeCounts>,
 }
 
-#[orca_struct]
+#[orca_struct(default)]
 #[orca(
     description = "Garbage-collection result and schedule. `pending_*` are chunks GC found unreferenced but kept because their atime is inside the safety window (24h 5min); they are freed by a later run, not this one."
 )]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct GcStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,7 +91,7 @@ pub struct GcStatus {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct DatastoreStatus {
     pub total: u64,
@@ -106,7 +106,7 @@ pub struct DatastoreStatus {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Namespace {
     #[orca(description = "Full path, `\"\"` for the datastore root.")]
     pub ns: String,
@@ -114,8 +114,8 @@ pub struct Namespace {
     pub comment: Option<String>,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[orca_struct(verbatim)]
+#[derive(PartialEq)]
 pub struct Task {
     pub upid: String,
     #[serde(default)]
@@ -136,7 +136,7 @@ pub struct Task {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct TaskStatus {
     pub upid: String,
     #[orca(description = "`running` or `stopped`.")]
@@ -155,7 +155,7 @@ pub struct TaskStatus {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct LogLine {
     pub n: u64,
     pub t: String,
@@ -179,7 +179,7 @@ pub struct TaskFilter {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct UserToken {
     #[orca(description = "Full auth id, `user@realm!name`.")]
     pub tokenid: String,
@@ -193,7 +193,7 @@ pub struct UserToken {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct User {
     pub userid: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,8 +206,8 @@ pub struct User {
     pub tokens: Vec<UserToken>,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[orca_struct(verbatim)]
+#[derive(PartialEq)]
 pub struct AclEntry {
     pub path: String,
     #[orca(description = "User, token (`user@realm!name`) or group id.")]

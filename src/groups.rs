@@ -15,7 +15,7 @@ use crate::times::{self, When, Zones};
 pub const DEFAULT_KEEP_LAST: u64 = 10;
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Group {
     pub backup_type: String,
@@ -31,7 +31,7 @@ pub struct Group {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Verification {
     #[orca(description = "`ok` or `failed`.")]
     pub state: String,
@@ -40,7 +40,7 @@ pub struct Verification {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct Snapshot {
     pub backup_type: String,
@@ -55,7 +55,7 @@ pub struct Snapshot {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub struct PruneEntry {
     pub backup_type: String,
