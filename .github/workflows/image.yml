@@ -7,7 +7,7 @@ name: Image
 #
 # Gitea is the primary remote; GitHub is the mirror. Registry coordinates come
 # from the ORG-level `CI_REGISTRY` var + `CI_REGISTRY_USER`/`CI_REGISTRY_TOKEN`
-# secrets that every argyle-labs repo already shares; ghcr uses `GH_TOKEN`
+# secrets that every argyle-labs repo already shares; ghcr uses `GHCR_TOKEN` (packages-only)
 # (on a Gitea runner the built-in token is a *Gitea* token and cannot auth to
 # ghcr). Each push is gated on its credential existing, so a run degrades to the
 # registry it can reach instead of failing.
@@ -53,7 +53,7 @@ jobs:
     if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-latest
     env:
-      HAS_GH_TOKEN: ${{ secrets.GH_TOKEN != '' }}
+      HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
       HAS_CI_REGISTRY: ${{ vars.CI_REGISTRY != '' }}
       PUSH: ${{ github.event_name == 'pull_request' || inputs.push }}
     permissions:
@@ -75,12 +75,12 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to ghcr.io
-        if: ${{ env.PUSH == 'true' && env.HAS_GH_TOKEN == 'true' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN == 'true' }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
-          password: ${{ secrets.GH_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Log in to Gitea registry
         if: ${{ env.PUSH == 'true' && env.HAS_CI_REGISTRY == 'true' }}
@@ -91,7 +91,7 @@ jobs:
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
       - name: Require a registry
-        if: ${{ env.PUSH == 'true' && env.HAS_GH_TOKEN != 'true' && env.HAS_CI_REGISTRY != 'true' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN != 'true' && env.HAS_CI_REGISTRY != 'true' }}
         run: |
           echo "No registry credentials available — nothing to publish." >&2
           exit 1
@@ -143,7 +143,7 @@ jobs:
           docker push "$REF"
 
       - name: Push to ghcr.io
-        if: ${{ env.PUSH == 'true' && env.HAS_GH_TOKEN == 'true' }}
+        if: ${{ env.PUSH == 'true' && env.HAS_GHCR_TOKEN == 'true' }}
         run: |
           REF="ghcr.io/${IMAGE_NAME}:${TAG}"
           docker tag pbs:ci "$REF"
@@ -153,7 +153,7 @@ jobs:
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     env:
-      HAS_GH_TOKEN: ${{ secrets.GH_TOKEN != '' }}
+      HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
       HAS_CI_REGISTRY: ${{ vars.CI_REGISTRY != '' }}
     permissions:
       contents: read
@@ -167,12 +167,12 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to ghcr.io
-        if: ${{ env.HAS_GH_TOKEN == 'true' }}
+        if: ${{ env.HAS_GHCR_TOKEN == 'true' }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
-          password: ${{ secrets.GH_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN }}
 
       - name: Log in to Gitea registry
         if: ${{ env.HAS_CI_REGISTRY == 'true' }}
@@ -188,7 +188,7 @@ jobs:
         run: |
           REGISTRIES=""
           [ "$HAS_CI_REGISTRY" = true ] && REGISTRIES="$CI_REGISTRY"
-          [ "$HAS_GH_TOKEN" = true ] && REGISTRIES="$REGISTRIES ghcr.io"
+          [ "$HAS_GHCR_TOKEN" = true ] && REGISTRIES="$REGISTRIES ghcr.io"
           if [ -z "$REGISTRIES" ]; then
             echo "No registry credentials available — nothing to promote." >&2
             exit 1
