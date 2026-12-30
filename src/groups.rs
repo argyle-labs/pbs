@@ -1,7 +1,7 @@
-//! Backup groups, snapshots, prune and garbage collection:
-//! `pbs.group.{list,delete}`, `pbs.snapshot.list`, `pbs.prune`,
-//! `pbs.gc.{detail,run}`.
+//! Backup groups, snapshots, prune and garbage collection as plain Rust
+//! functions; GC health and its repair reach orca through [`crate::diagnostics`].
 
+use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::{Map, Value};
 
@@ -160,14 +160,7 @@ pub struct GroupListOutput {
     pub datastores: Vec<DatastoreGroups>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-7021-a288-130fbd4fa3dc",
-    domain = "pbs",
-    verb = "group.list",
-    role = "read",
-    description = "Backup groups in one namespace, across one or more datastores."
-)]
-pub async fn pbs_group_list(args: GroupListArgs, _ctx: &ToolCtx) -> Result<GroupListOutput> {
+pub async fn pbs_group_list(args: GroupListArgs) -> Result<GroupListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let stores = datastores(&c, &args.datastores, args.datastores.is_empty()).await?;
     let mut out = Vec::new();
@@ -268,24 +261,19 @@ pub fn group_delete_steps(
     (steps, notes)
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-7072-a3a9-d956dd5f0da2",
-    description = "Delete a backup group (all its snapshots) from one or more datastores. Chunks are freed by the next GC. Dry-run by default.",
-    domain = "pbs",
-    verb = "group.delete",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_group_delete(args: GroupDeleteArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.group.delete", ctx)?;
+pub async fn pbs_group_delete(
+    args: GroupDeleteArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.group.delete", caller)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    group_delete(&c, &args, ctx.relay_caller().as_ref()).await
+    group_delete(&c, &args, caller).await
 }
 
 async fn group_delete(
     c: &PbsClient,
     args: &GroupDeleteArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
+    caller: Option<&CallerIdentity>,
 ) -> Result<Change> {
     const TOOL: &str = "pbs.group.delete";
     let stores = datastores(c, &args.datastores, args.all_datastores).await?;
@@ -374,17 +362,7 @@ pub fn summarize(snaps: &[Snapshot]) -> VerifySummary {
     }
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-77f5-a71e-e89fa210102e",
-    domain = "pbs",
-    verb = "snapshot.list",
-    role = "read",
-    description = "Snapshots with their verify state."
-)]
-pub async fn pbs_snapshot_list(
-    args: SnapshotListArgs,
-    _ctx: &ToolCtx,
-) -> Result<SnapshotListOutput> {
+pub async fn pbs_snapshot_list(args: SnapshotListArgs) -> Result<SnapshotListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let mut snaps = snapshots(
         &c,
@@ -562,25 +540,13 @@ pub fn prune_steps(
         .collect()
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-762f-91b1-49d28b0f0722",
-    domain = "pbs",
-    verb = "prune",
-    role = "admin",
-    execute_gated = false,
-    description = "Prune snapshots per group. Keeps the last 10 by default (the fleet policy). The plan comes from PBS's own prune dry run. Freed chunks are reclaimed by the next GC. Dry-run by default."
-)]
-pub async fn pbs_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.prune", ctx)?;
+pub async fn pbs_prune(args: PruneArgs, caller: Option<&CallerIdentity>) -> Result<Change> {
+    require_caller_admin("pbs.prune", caller)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    prune(&c, &args, ctx.relay_caller().as_ref()).await
+    prune(&c, &args, caller).await
 }
 
-async fn prune(
-    c: &PbsClient,
-    args: &PruneArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
-) -> Result<Change> {
+async fn prune(c: &PbsClient, args: &PruneArgs, caller: Option<&CallerIdentity>) -> Result<Change> {
     const TOOL: &str = "pbs.prune";
     if args.backup_id.is_some() && args.backup_type.is_none() {
         bail!("backup_id needs backup_type");
@@ -691,14 +657,7 @@ pub fn gc_detail(store: &str, status: GcStatus, zone: String, zones: Zones) -> G
     }
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-7420-aeb2-4c8d46a4a166",
-    domain = "pbs",
-    verb = "gc.detail",
-    role = "read",
-    description = "Last GC result, schedule, and the pending removals the last run kept."
-)]
-pub async fn pbs_gc_detail(args: GcDetailArgs, _ctx: &ToolCtx) -> Result<GcDetailOutput> {
+pub async fn pbs_gc_detail(args: GcDetailArgs) -> Result<GcDetailOutput> {
     let off = offset(&args.utc_offset)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let status = api::gc_status(&c, &args.datastore).await?;
@@ -724,28 +683,25 @@ pub struct GcRunArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278a-75c2-bd7f-b7753e08d6c3",
-    domain = "pbs",
-    verb = "gc.run",
-    role = "admin",
-    execute_gated = false,
-    description = "Start garbage collection on a datastore. Returns the task UPID on execute."
-)]
-pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.gc.run", ctx)?;
-    const TOOL: &str = "pbs.gc.run";
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    let status = api::gc_status(&c, &args.datastore).await?;
-    let steps = vec![Step::new(
-        &args.datastore,
+/// The one call that starts garbage collection on `datastore`.
+pub fn gc_steps(datastore: &str) -> Vec<Step> {
+    vec![Step::new(
+        datastore,
         "start-gc",
         ApiCall::Post {
-            path: store_path(&args.datastore, "/gc"),
+            path: store_path(datastore, "/gc"),
             body: json!({}),
         },
     )
-    .detail("starts a task; follow it with pbs.task.detail")];
+    .detail("starts a task")]
+}
+
+pub async fn pbs_gc_run(args: GcRunArgs, caller: Option<&CallerIdentity>) -> Result<Change> {
+    require_caller_admin("pbs.gc.run", caller)?;
+    const TOOL: &str = "pbs.gc.run";
+    let c = endpoint::connect(args.endpoint.as_deref()).await?;
+    let status = api::gc_status(&c, &args.datastore).await?;
+    let steps = gc_steps(&args.datastore);
     let notes = vec![format!(
         "last run kept {} chunks ({} bytes) pending removal",
         status.pending_chunks, status.pending_bytes
@@ -755,7 +711,7 @@ pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
         TOOL,
         &args,
         args.execute,
-        ctx.relay_caller().as_ref(),
+        caller,
         &c,
         summary,
         steps,

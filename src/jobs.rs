@@ -1,9 +1,11 @@
-//! `pbs.sync_job.*` and `pbs.verify_job.*`: list, create, update, run.
+//! Sync and verify jobs: list, create, update, run, as plain Rust functions;
+//! verify health and its repair reach orca through [`crate::diagnostics`].
 //!
 //! Both job types share one shape — a config section under `/config/<kind>`
 //! and a status view plus `run` under `/admin/<kind>` — so one implementation
 //! serves both, parameterised by [`Kind`].
 
+use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::{Map, Value};
 
@@ -240,7 +242,7 @@ pub fn run_steps(kind: Kind, existing: Option<&Value>, id: &str) -> Result<Vec<S
             body: json!({}),
         },
     )
-    .detail("starts a task; follow it with pbs.task.detail")])
+    .detail("starts a task")])
 }
 
 /// Insert each `Some` value under its kebab-case PBS key.
@@ -303,7 +305,7 @@ async fn mutate<A: Serialize>(
     endpoint: Option<&str>,
     id: &str,
     execute: bool,
-    ctx: &ToolCtx,
+    caller: Option<&CallerIdentity>,
     with_digest: bool,
     build: impl FnOnce(Option<&Value>, Option<&str>) -> Result<Vec<Step>>,
 ) -> Result<Change> {
@@ -315,7 +317,7 @@ async fn mutate<A: Serialize>(
         args,
         id,
         execute,
-        ctx.relay_caller().as_ref(),
+        caller,
         with_digest,
         build,
     )
@@ -333,7 +335,7 @@ async fn mutate_with<A: Serialize>(
     args: &A,
     id: &str,
     execute: bool,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
+    caller: Option<&CallerIdentity>,
     with_digest: bool,
     build: impl FnOnce(Option<&Value>, Option<&str>) -> Result<Vec<Step>>,
 ) -> Result<Change> {
@@ -372,14 +374,7 @@ pub struct JobListArgs {
     pub utc_offset: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-78da-95c8-b23301bb74d0",
-    domain = "pbs",
-    verb = "sync_job.list",
-    role = "read",
-    description = "Sync jobs (pull and push) with next/last run in UTC and local time."
-)]
-pub async fn pbs_sync_job_list(args: JobListArgs, _ctx: &ToolCtx) -> Result<JobListOutput> {
+pub async fn pbs_sync_job_list(args: JobListArgs) -> Result<JobListOutput> {
     list(
         Kind::Sync,
         args.endpoint.as_deref(),
@@ -482,16 +477,11 @@ pub struct SyncJobCreateArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-7ccd-9071-16b589dcb299",
-    description = "Create a sync job. Requires `store` and `remote_store`. Dry-run by default.",
-    domain = "pbs",
-    verb = "sync_job.create",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_sync_job_create(args: SyncJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.sync_job.create", ctx)?;
+pub async fn pbs_sync_job_create(
+    args: SyncJobCreateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.sync_job.create", caller)?;
     if args.fields.store.is_none() || args.fields.remote_store.is_none() {
         bail!("pbs.sync_job.create needs store and remote_store");
     }
@@ -503,7 +493,7 @@ pub async fn pbs_sync_job_create(args: SyncJobCreateArgs, ctx: &ToolCtx) -> Resu
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         false,
         |e, _| create_steps(Kind::Sync, e, &args.id, fields),
     )
@@ -530,16 +520,11 @@ pub struct SyncJobUpdateArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-7067-945f-1f374198675c",
-    description = "Change a sync job; only fields that differ are sent. Dry-run by default.",
-    domain = "pbs",
-    verb = "sync_job.update",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_sync_job_update(args: SyncJobUpdateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.sync_job.update", ctx)?;
+pub async fn pbs_sync_job_update(
+    args: SyncJobUpdateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.sync_job.update", caller)?;
     let fields = args.fields.to_map();
     mutate(
         "pbs.sync_job.update",
@@ -548,7 +533,7 @@ pub async fn pbs_sync_job_update(args: SyncJobUpdateArgs, ctx: &ToolCtx) -> Resu
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         true,
         |e, d| update_steps(Kind::Sync, e, &args.id, fields, &args.clear, d),
     )
@@ -568,16 +553,8 @@ pub struct JobRunArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-72d3-80b2-a23248bb5bc4",
-    description = "Start a sync job now. Returns the task UPID on execute.",
-    domain = "pbs",
-    verb = "sync_job.run",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_sync_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.sync_job.run", ctx)?;
+pub async fn pbs_sync_job_run(args: JobRunArgs, caller: Option<&CallerIdentity>) -> Result<Change> {
+    require_caller_admin("pbs.sync_job.run", caller)?;
     mutate(
         "pbs.sync_job.run",
         Kind::Sync,
@@ -585,7 +562,7 @@ pub async fn pbs_sync_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change>
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         false,
         |e, _| run_steps(Kind::Sync, e, &args.id),
     )
@@ -596,14 +573,7 @@ pub async fn pbs_sync_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change>
 // pbs.verify_job.*
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[orca_tool(
-    id = "01a267d5-278e-7d8c-bcfa-4e1bed07ec04",
-    domain = "pbs",
-    verb = "verify_job.list",
-    role = "read",
-    description = "Verify jobs with next/last run in UTC and local time."
-)]
-pub async fn pbs_verify_job_list(args: JobListArgs, _ctx: &ToolCtx) -> Result<JobListOutput> {
+pub async fn pbs_verify_job_list(args: JobListArgs) -> Result<JobListOutput> {
     list(
         Kind::Verify,
         args.endpoint.as_deref(),
@@ -679,16 +649,11 @@ pub struct VerifyJobCreateArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-7986-8b91-bffd570b120e",
-    description = "Create a verify job. Requires `store`. Dry-run by default.",
-    domain = "pbs",
-    verb = "verify_job.create",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_verify_job_create(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.verify_job.create", ctx)?;
+pub async fn pbs_verify_job_create(
+    args: VerifyJobCreateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.verify_job.create", caller)?;
     if args.fields.store.is_none() {
         bail!("pbs.verify_job.create needs store");
     }
@@ -700,7 +665,7 @@ pub async fn pbs_verify_job_create(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> 
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         false,
         |e, _| create_steps(Kind::Verify, e, &args.id, fields),
     )
@@ -727,16 +692,11 @@ pub struct VerifyJobUpdateArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-7fcf-aa91-319c8f98605c",
-    description = "Change a verify job; only fields that differ are sent. Dry-run by default.",
-    domain = "pbs",
-    verb = "verify_job.update",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_verify_job_update(args: VerifyJobUpdateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.verify_job.update", ctx)?;
+pub async fn pbs_verify_job_update(
+    args: VerifyJobUpdateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.verify_job.update", caller)?;
     let fields = args.fields.to_map();
     mutate(
         "pbs.verify_job.update",
@@ -745,23 +705,18 @@ pub async fn pbs_verify_job_update(args: VerifyJobUpdateArgs, ctx: &ToolCtx) -> 
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         true,
         |e, d| update_steps(Kind::Verify, e, &args.id, fields, &args.clear, d),
     )
     .await
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-754f-814b-b89572878170",
-    description = "Start a verify job now. Returns the task UPID on execute.",
-    domain = "pbs",
-    verb = "verify_job.run",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_verify_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.verify_job.run", ctx)?;
+pub async fn pbs_verify_job_run(
+    args: JobRunArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.verify_job.run", caller)?;
     mutate(
         "pbs.verify_job.run",
         Kind::Verify,
@@ -769,7 +724,7 @@ pub async fn pbs_verify_job_run(args: JobRunArgs, ctx: &ToolCtx) -> Result<Chang
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         false,
         |e, _| run_steps(Kind::Verify, e, &args.id),
     )
@@ -789,16 +744,11 @@ pub fn ensure_steps(
     }
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-74bb-a9fa-00c522b9d6e8",
-    description = "Create the verify job, or bring an existing one to the given fields; only differing fields are sent and an in-sync job is a no-op. Requires `store`. Dry-run by default.",
-    domain = "pbs",
-    verb = "verify_job.ensure",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_verify_job_ensure(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.verify_job.ensure", ctx)?;
+pub async fn pbs_verify_job_ensure(
+    args: VerifyJobCreateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.verify_job.ensure", caller)?;
     if args.fields.store.is_none() {
         bail!("pbs.verify_job.ensure needs store");
     }
@@ -810,7 +760,7 @@ pub async fn pbs_verify_job_ensure(args: VerifyJobCreateArgs, ctx: &ToolCtx) -> 
         args.endpoint.as_deref(),
         &args.id,
         args.execute,
-        ctx,
+        caller,
         true,
         |e, d| ensure_steps(Kind::Verify, e, &args.id, fields, d),
     )

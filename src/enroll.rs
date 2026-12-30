@@ -1,4 +1,4 @@
-//! `pbs.host.enroll|revoke`: one namespace, user, API token and ACL set per
+//! Host enrolment and revocation: one namespace, user, API token and ACL set per
 //! backup client host, so a host can write and prune only its own backups.
 //!
 //! Enrolment is level-triggered: it reads the live state, reports every
@@ -9,6 +9,7 @@
 //! the token secret is never returned: it is written to orca's secrets domain
 //! right after PBS mints it, before any later call runs.
 
+use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::secrets;
 use plugin_toolkit::serde_json::Value;
@@ -588,19 +589,14 @@ pub struct HostEnrollOutput {
     pub secret_ref: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278f-7c04-bba5-dc0266df6a1a",
-    description = "Enrol a backup client host: namespace `hosts/<host>`, user `<host>@pbs`, token `<host>@pbs!backup`, and DatastoreBackup + DatastorePowerUser on `/datastore/<ds>/hosts/<host>` only. Reports drift; dry-run by default. Execute applies only the `items` echoed from the dry run.",
-    domain = "pbs",
-    verb = "host.enroll",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_host_enroll(args: HostEnrollArgs, ctx: &ToolCtx) -> Result<HostEnrollOutput> {
-    require_admin("pbs.host.enroll", ctx)?;
+pub async fn pbs_host_enroll(
+    args: HostEnrollArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<HostEnrollOutput> {
+    require_caller_admin("pbs.host.enroll", caller)?;
     let id = Identity::new(&args.host, &args.datastore)?;
     let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    enroll(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
+    enroll(&ep, &c, &id, &args, caller).await
 }
 
 async fn enroll(
@@ -608,7 +604,7 @@ async fn enroll(
     c: &PbsClient,
     id: &Identity,
     args: &HostEnrollArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
+    caller: Option<&CallerIdentity>,
 ) -> Result<HostEnrollOutput> {
     const TOOL: &str = "pbs.host.enroll";
     id.check_not_self(c)?;
@@ -703,19 +699,14 @@ pub struct HostRevokeOutput {
     pub secret_removed: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278f-7c73-8f60-6d60b541502b",
-    description = "Revoke a host: its ACLs (on any path), token and user. Backups are kept unless `delete_data`. Dry-run by default; execute applies only the `items` echoed from the dry run.",
-    domain = "pbs",
-    verb = "host.revoke",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_host_revoke(args: HostRevokeArgs, ctx: &ToolCtx) -> Result<HostRevokeOutput> {
-    require_admin("pbs.host.revoke", ctx)?;
+pub async fn pbs_host_revoke(
+    args: HostRevokeArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<HostRevokeOutput> {
+    require_caller_admin("pbs.host.revoke", caller)?;
     let id = Identity::new(&args.host, &args.datastore)?;
     let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    revoke(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
+    revoke(&ep, &c, &id, &args, caller).await
 }
 
 async fn revoke(
@@ -723,7 +714,7 @@ async fn revoke(
     c: &PbsClient,
     id: &Identity,
     args: &HostRevokeArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
+    caller: Option<&CallerIdentity>,
 ) -> Result<HostRevokeOutput> {
     const TOOL: &str = "pbs.host.revoke";
     id.check_not_self(c)?;

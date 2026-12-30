@@ -1,14 +1,17 @@
 //! pbs plugin — Proxmox Backup Server.
 //!
-//! Two surfaces: a `ServiceBackend` so the generic `service.*` tools
-//! (deploy/backup/restore/configure/status) drive pbs, and the `pbs.*` verbs
-//! ([`tools`], [`endpoint`]) that manage a running server through its REST API
-//! ([`client`], [`api`]). See orca/docs/PLUGIN-PROGRAM.md.
+//! The plugin registers no operations of its own; it implements orca's seams:
+//! a `ServiceBackend` (deploy/backup/restore/configure/status of the server),
+//! the `pbs-config` backup kind ([`config_backup`]), and a diagnostics
+//! provider ([`diagnostics`]) for datastore health with GC as its repair.
+//! Everything else that manages a running server through its REST API
+//! ([`client`], [`api`]) is plain Rust behind those seams.
 #![allow(clippy::disallowed_types)]
 
 pub mod api;
 pub mod client;
 pub mod config_backup;
+pub mod diagnostics;
 pub mod endpoint;
 pub mod enroll;
 pub mod groups;
@@ -18,7 +21,7 @@ pub mod times;
 pub mod tls;
 pub mod tools;
 
-/// Provider name: the tool domain and the secrets-scope prefix.
+/// Provider name: the seam registration name and the secrets-scope prefix.
 pub const PROVIDER: &str = "pbs";
 
 use plugin_toolkit::service::{

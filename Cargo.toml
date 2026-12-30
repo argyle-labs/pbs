@@ -17,8 +17,8 @@ crate-type = ["rlib"]
 name = "pbs"
 path = "src/main.rs"
 
-# Registers a ServiceBackend and the `pbs.` tool surface over the orca socket,
-# reaching orca through plugin-toolkit alone.
+# Registers the service, backup-kind and diagnostics seams over the orca
+# socket, reaching orca through plugin-toolkit alone.
 [dependencies]
 plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "http"] }
 # Outside the toolkit: a custom certificate verifier that pins

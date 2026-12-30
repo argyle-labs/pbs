@@ -1,4 +1,6 @@
-//! PBS endpoint registry — `pbs.{list,detail,create,update,delete}`.
+//! PBS endpoint registry. Rows are typed config orca reconciles; the table
+//! exposes no operations, and [`pbs_create`] / [`pbs_update`] / [`pbs_delete`]
+//! are the plain Rust functions that write it.
 //!
 //! The shared `endpoints` table persists `routes`, `enabled`, `insecure` and
 //! `token_id`; anything else declared on the row would be dropped on write.
@@ -14,7 +16,7 @@ use crate::client::{validate_token_id, ApiToken, PbsClient, ReqwestTransport};
 use crate::tls::{Fingerprint, TlsPolicy};
 use crate::PROVIDER;
 
-#[endpoint_resource(plugin = "pbs", skip = "create, update, delete")]
+#[endpoint_resource(plugin = "pbs", skip = "list, detail, create, update, delete")]
 pub struct PbsEndpoint {
     /// API token id, `user@realm!tokenid`.
     pub token_id: String,
@@ -64,9 +66,7 @@ fn token(row: &EndpointRow) -> Result<ApiToken> {
         .filter(|s| !s.expose_secret().is_empty())
         .ok_or_else(|| {
             anyhow!(
-                "no token secret stored for pbs endpoint '{}'; set one with \
-                 `pbs.update --name {} --token-secret <secret>`",
-                row.name,
+                "no token secret stored for pbs endpoint '{}'; set its token secret in the endpoint config",
                 row.name
             )
         })?;
@@ -76,17 +76,27 @@ fn token(row: &EndpointRow) -> Result<ApiToken> {
 /// Pick the named endpoint, or the only one registered.
 pub fn select(endpoint: Option<&str>) -> Result<EndpointRow> {
     match endpoint {
-        Some(name) => endpoint_db::get(name)?
-            .ok_or_else(|| anyhow!("no pbs endpoint named `{name}` — see `pbs.list`")),
+        Some(name) => {
+            endpoint_db::get(name)?.ok_or_else(|| anyhow!("no pbs endpoint named `{name}`"))
+        }
         None => {
             let mut all = endpoint_db::list()?;
             match all.len() {
                 1 => Ok(all.remove(0)),
-                0 => bail!("no pbs endpoints registered — add one with `pbs.create`"),
+                0 => bail!("no pbs endpoints registered"),
                 n => bail!("{n} pbs endpoints registered — pass `endpoint` to pick one"),
             }
         }
     }
+}
+
+/// Names of every enabled endpoint.
+pub fn enabled_names() -> Result<Vec<String>> {
+    Ok(endpoint_db::list()?
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.name)
+        .collect())
 }
 
 /// Resolve an endpoint into a ready client over its first reachable route.
@@ -192,13 +202,7 @@ fn store_secrets(name: &str, token_secret: Option<&str>, fp: Option<&Fingerprint
     Ok(())
 }
 
-#[orca_tool(
-    id = "01a267d5-278d-7e94-b52d-407978f4504c",
-    domain = "pbs",
-    verb = "create",
-    description = "Register a PBS endpoint. The token secret is read from an orca secret reference and kept in the secrets domain, never on the row."
-)]
-async fn pbs_create(args: PbsCreateArgs, _ctx: &ToolCtx) -> Result<PbsCreateOutput> {
+pub async fn pbs_create(args: PbsCreateArgs) -> Result<PbsCreateOutput> {
     validate_name(&args.name)?;
     validate_token_id(&args.token_id)?;
     let token_secret = resolve_ref(&args.token_secret_ref, &args.name)?;
@@ -237,7 +241,7 @@ pub struct PbsUpdateArgs {
     #[serde(default)]
     pub token_id: Option<String>,
     #[orca(
-        description = "Replace the stored token secret with the value of orca secret `pbs.<name>.staged` (see `pbs.create`); the staged copy is deleted."
+        description = "Replace the stored token secret with the value of orca secret `pbs.<name>.staged` (as on create); the staged copy is deleted."
     )]
     #[arg(long)]
     #[serde(default)]
@@ -265,13 +269,7 @@ pub struct PbsUpdateOutput {
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278d-7939-a7d2-6a4aedad4765",
-    domain = "pbs",
-    verb = "update",
-    description = "Patch a PBS endpoint. Everything is validated before the first write. A new token secret is written before the row, then the row, then the pin."
-)]
-async fn pbs_update(args: PbsUpdateArgs, _ctx: &ToolCtx) -> Result<PbsUpdateOutput> {
+pub async fn pbs_update(args: PbsUpdateArgs) -> Result<PbsUpdateOutput> {
     validate_name(&args.name)?;
     let token_secret = args
         .token_secret_ref
@@ -375,13 +373,7 @@ pub struct PbsDeleteOutput {
     pub secrets_removed: Vec<String>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278e-7e2b-9ea8-df5ad23f7dad",
-    domain = "pbs",
-    verb = "delete",
-    description = "Remove a PBS endpoint and its stored secrets. The token itself stays on the PBS server."
-)]
-async fn pbs_delete(args: PbsDeleteArgs, _ctx: &ToolCtx) -> Result<PbsDeleteOutput> {
+pub async fn pbs_delete(args: PbsDeleteArgs) -> Result<PbsDeleteOutput> {
     validate_name(&args.name)?;
     let changed = endpoint_db::remove(&args.name)?;
     let mut secrets_removed = Vec::new();
@@ -539,8 +531,7 @@ mod tests {
     fn create_keeps_secret_and_pin_off_the_row() {
         let store = staged(Store::default());
         let out = with_store(&store, || {
-            rt().block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap()
+            rt().block_on(pbs_create(create_args("willow"))).unwrap()
         });
         assert!(out.fingerprint_pinned);
         let s = store.borrow();
@@ -574,7 +565,7 @@ mod tests {
             ..Default::default()
         });
         let err = with_store(&store, || {
-            rt().block_on(pbs_create(create_args("willow"), &ctx()))
+            rt().block_on(pbs_create(create_args("willow")))
                 .unwrap_err()
         });
         assert!(!err.to_string().contains("tok-secret-1"));
@@ -587,13 +578,13 @@ mod tests {
         with_store(&store, || {
             let rt = rt();
             let mut a = create_args("bad.name");
-            assert!(rt.block_on(pbs_create(a, &ctx())).is_err());
+            assert!(rt.block_on(pbs_create(a)).is_err());
             a = create_args("ok");
             a.token_id = "root@pam".into();
-            assert!(rt.block_on(pbs_create(a, &ctx())).is_err());
+            assert!(rt.block_on(pbs_create(a)).is_err());
             a = create_args("ok");
             a.fingerprint = Some("nope".into());
-            assert!(rt.block_on(pbs_create(a, &ctx())).is_err());
+            assert!(rt.block_on(pbs_create(a)).is_err());
         });
         assert!(store.borrow().rows.is_empty());
     }
@@ -603,18 +594,14 @@ mod tests {
         let store = staged(Store::default());
         let out = with_store(&store, || {
             let rt = rt();
-            rt.block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap();
+            rt.block_on(pbs_create(create_args("willow"))).unwrap();
             secrets::set("pbs.willow.staged", "tok-secret-2", None).unwrap();
-            rt.block_on(pbs_update(
-                PbsUpdateArgs {
-                    name: "willow".into(),
-                    token_secret_ref: Some("pbs.willow.staged".into()),
-                    fingerprint: Some(String::new()),
-                    ..Default::default()
-                },
-                &ctx(),
-            ))
+            rt.block_on(pbs_update(PbsUpdateArgs {
+                name: "willow".into(),
+                token_secret_ref: Some("pbs.willow.staged".into()),
+                fingerprint: Some(String::new()),
+                ..Default::default()
+            }))
             .unwrap()
         });
         assert_eq!(out.applied, vec!["token_secret", "fingerprint"]);
@@ -632,14 +619,10 @@ mod tests {
         let store = staged(Store::default());
         let out = with_store(&store, || {
             let rt = rt();
-            rt.block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap();
-            rt.block_on(pbs_delete(
-                PbsDeleteArgs {
-                    name: "willow".into(),
-                },
-                &ctx(),
-            ))
+            rt.block_on(pbs_create(create_args("willow"))).unwrap();
+            rt.block_on(pbs_delete(PbsDeleteArgs {
+                name: "willow".into(),
+            }))
             .unwrap()
         });
         assert!(out.changed);
@@ -655,7 +638,7 @@ mod tests {
     fn a_missing_secret_reference_is_refused_before_any_write() {
         let store = Rc::new(RefCell::new(Store::default()));
         let a = create_args("willow");
-        let err = with_store(&store, || rt().block_on(pbs_create(a, &ctx())).unwrap_err());
+        let err = with_store(&store, || rt().block_on(pbs_create(a)).unwrap_err());
         assert!(err.to_string().contains("--value-stdin"), "{err}");
         assert!(store.borrow().rows.is_empty());
     }
@@ -665,17 +648,13 @@ mod tests {
         let store = staged(Store::default());
         let err = with_store(&store, || {
             let rt = rt();
-            rt.block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap();
-            rt.block_on(pbs_update(
-                PbsUpdateArgs {
-                    name: "willow".into(),
-                    insecure: Some(true),
-                    fingerprint: Some("nope".into()),
-                    ..Default::default()
-                },
-                &ctx(),
-            ))
+            rt.block_on(pbs_create(create_args("willow"))).unwrap();
+            rt.block_on(pbs_update(PbsUpdateArgs {
+                name: "willow".into(),
+                insecure: Some(true),
+                fingerprint: Some("nope".into()),
+                ..Default::default()
+            }))
             .unwrap_err()
         });
         assert!(err.to_string().contains("fingerprint"), "{err}");
@@ -688,9 +667,9 @@ mod tests {
         let store = staged(Store::default());
         with_store(&store, || {
             let rt = rt();
-            rt.block_on(pbs_create(create_args("a"), &ctx())).unwrap();
+            rt.block_on(pbs_create(create_args("a"))).unwrap();
             assert_eq!(select(None).unwrap().name, "a");
-            rt.block_on(pbs_create(create_args("b"), &ctx())).unwrap();
+            rt.block_on(pbs_create(create_args("b"))).unwrap();
             assert!(select(None)
                 .unwrap_err()
                 .to_string()
@@ -719,8 +698,7 @@ mod tests {
         ] {
             let mut a = create_args("willow");
             a.token_secret_ref = r.into();
-            let err = with_store(&store, || rt().block_on(pbs_create(a, &ctx())).unwrap_err())
-                .to_string();
+            let err = with_store(&store, || rt().block_on(pbs_create(a)).unwrap_err()).to_string();
             assert!(err.contains("pbs.willow.staged"), "{r}: {err}");
             assert!(!err.contains(r), "rejected ref echoed: {err}");
         }
@@ -735,21 +713,17 @@ mod tests {
     fn update_failure_after_a_write_lists_what_applied() {
         let store = staged(Store::default());
         with_store(&store, || {
-            rt().block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap();
+            rt().block_on(pbs_create(create_args("willow"))).unwrap();
             secrets::set("pbs.willow.staged", "tok-secret-2", None).unwrap();
         });
         store.borrow_mut().fail_db_update = true;
         let err = with_store(&store, || {
-            rt().block_on(pbs_update(
-                PbsUpdateArgs {
-                    name: "willow".into(),
-                    insecure: Some(true),
-                    token_secret_ref: Some("pbs.willow.staged".into()),
-                    ..Default::default()
-                },
-                &ctx(),
-            ))
+            rt().block_on(pbs_update(PbsUpdateArgs {
+                name: "willow".into(),
+                insecure: Some(true),
+                token_secret_ref: Some("pbs.willow.staged".into()),
+                ..Default::default()
+            }))
             .unwrap_err()
         })
         .to_string();
@@ -767,21 +741,17 @@ mod tests {
     fn update_writes_the_secret_before_a_new_token_id() {
         let store = staged(Store::default());
         with_store(&store, || {
-            rt().block_on(pbs_create(create_args("willow"), &ctx()))
-                .unwrap();
+            rt().block_on(pbs_create(create_args("willow"))).unwrap();
             secrets::set("pbs.willow.staged", "tok-secret-2", None).unwrap();
         });
         store.borrow_mut().fail_secret_set = true;
         with_store(&store, || {
-            rt().block_on(pbs_update(
-                PbsUpdateArgs {
-                    name: "willow".into(),
-                    token_id: Some("orca@pbs!new".into()),
-                    token_secret_ref: Some("pbs.willow.staged".into()),
-                    ..Default::default()
-                },
-                &ctx(),
-            ))
+            rt().block_on(pbs_update(PbsUpdateArgs {
+                name: "willow".into(),
+                token_id: Some("orca@pbs!new".into()),
+                token_secret_ref: Some("pbs.willow.staged".into()),
+                ..Default::default()
+            }))
             .unwrap_err()
         });
         let row = with_store(&store, || select(Some("willow")).unwrap());

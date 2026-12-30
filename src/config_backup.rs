@@ -12,10 +12,11 @@
 //! resolved from a directory fd one component at a time without following
 //! symlinks ([`Dir`]).
 //!
-//! `pbs.config_backup.detail` shows the file set and the schedule row;
-//! `pbs.config_restore` restores a capture into a scratch directory and
-//! verifies it; `pbs.config_recover` finishes or rolls back a restore that
-//! was interrupted. Mutating verbs are dry runs by default.
+//! The kind is the only part registered with orca. [`pbs_config_backup_detail`]
+//! shows the file set and the schedule row; [`pbs_config_restore`] restores a
+//! capture into a scratch directory and verifies it; [`pbs_config_recover`]
+//! finishes or rolls back a restore that was interrupted. Those are plain
+//! Rust functions, and the mutating ones are dry runs by default.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -2273,16 +2274,8 @@ pub struct ConfigBackupDetailOutput {
     pub retention: Retention,
 }
 
-#[orca_tool(
-    id = "01a267d5-278d-7fec-aa47-75f8cea9c269",
-    domain = "pbs",
-    verb = "config_backup.detail",
-    role = "read",
-    description = "The file set each PBS instance on this host would back up, and the schedule row and retention that run it."
-)]
 pub async fn pbs_config_backup_detail(
     args: ConfigBackupDetailArgs,
-    _ctx: &ToolCtx,
 ) -> Result<ConfigBackupDetailOutput> {
     config_backup_detail(&PbsConfigKind::from_env(), args.instance.as_deref())
 }
@@ -2384,20 +2377,12 @@ fn store_payload(payload: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-#[orca_tool(
-    id = "01a267d5-278d-79cd-b0e9-9074b18d9599",
-    description = "Restore a `pbs-config` backup into a new scratch directory and verify the copy: every file's checksum, the datastores it defines and its API tokens. Dry-run by default.",
-    domain = "pbs",
-    verb = "config_restore",
-    role = "admin",
-    execute_gated = false
-)]
 pub async fn pbs_config_restore(
     args: ConfigRestoreArgs,
-    ctx: &ToolCtx,
+    caller: Option<&CallerIdentity>,
 ) -> Result<ConfigRestoreOutput> {
-    require_admin("pbs.config_restore", ctx)?;
-    config_restore(&args, ctx.relay_caller().as_ref())
+    require_caller_admin("pbs.config_restore", caller)?;
+    config_restore(&args, caller)
 }
 
 fn config_restore(
@@ -2512,24 +2497,12 @@ pub struct ConfigRecoverOutput {
     pub plan: Option<ExecutionPlan>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278d-7796-a198-690f7d1217c6",
-    description = "Settle a live-volume restore that was interrupted: roll it back to the originals or finish it. Needs the container stopped. Dry-run by default.",
-    domain = "pbs",
-    verb = "config_recover",
-    role = "admin",
-    execute_gated = false
-)]
 pub async fn pbs_config_recover(
     args: ConfigRecoverArgs,
-    ctx: &ToolCtx,
+    caller: Option<&CallerIdentity>,
 ) -> Result<ConfigRecoverOutput> {
-    require_admin("pbs.config_recover", ctx)?;
-    config_recover(
-        &PbsConfigKind::from_env(),
-        &args,
-        ctx.relay_caller().as_ref(),
-    )
+    require_caller_admin("pbs.config_recover", caller)?;
+    config_recover(&PbsConfigKind::from_env(), &args, caller)
 }
 
 fn config_recover(

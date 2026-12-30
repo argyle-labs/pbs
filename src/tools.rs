@@ -1,9 +1,12 @@
-//! `pbs.*` read and admin verbs over the PBS REST API.
+//! Datastore, namespace and task reads and admin calls over the PBS REST API.
+//! These are plain Rust functions behind the plugin's seams; none is
+//! registered as an operation.
 //!
-//! Every verb takes an optional `endpoint` (a `pbs.create`d registration);
-//! omitted, the sole registered endpoint is used. Mutating verbs are dry-run
-//! unless `execute` is set — see [`crate::plan`].
+//! Every function takes an optional `endpoint` (a configured registration);
+//! omitted, the sole registered endpoint is used. Mutating functions are
+//! dry-run unless `execute` is set — see [`crate::plan`].
 
+use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
 
@@ -40,17 +43,7 @@ pub struct DatastoreListOutput {
     pub datastores: Vec<Datastore>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-70ca-b2ac-048072c3fce0",
-    domain = "pbs",
-    verb = "datastore.list",
-    role = "read",
-    description = "List the datastores on a PBS server."
-)]
-pub async fn pbs_datastore_list(
-    args: DatastoreListArgs,
-    _ctx: &ToolCtx,
-) -> Result<DatastoreListOutput> {
+pub async fn pbs_datastore_list(args: DatastoreListArgs) -> Result<DatastoreListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     Ok(DatastoreListOutput {
         datastores: api::datastores(&c).await?,
@@ -76,17 +69,7 @@ pub struct DatastoreDetailOutput {
     pub gc: GcStatus,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7d3b-97c6-00d1810e911d",
-    domain = "pbs",
-    verb = "datastore.detail",
-    role = "read",
-    description = "Usage, per-type group/snapshot counts and GC state of one datastore."
-)]
-pub async fn pbs_datastore_detail(
-    args: DatastoreDetailArgs,
-    _ctx: &ToolCtx,
-) -> Result<DatastoreDetailOutput> {
+pub async fn pbs_datastore_detail(args: DatastoreDetailArgs) -> Result<DatastoreDetailOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     datastore_detail(&c, &args.datastore).await
 }
@@ -103,7 +86,7 @@ async fn datastore_detail(c: &PbsClient, store: &str) -> Result<DatastoreDetailO
 // pbs.datastore.health
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn default_min_free_pct() -> u8 {
+pub fn default_min_free_pct() -> u8 {
     10
 }
 
@@ -147,22 +130,12 @@ pub struct DatastoreHealthOutput {
     pub datastores: Vec<DatastoreHealth>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7f9f-807f-763dbf1a5db3",
-    domain = "pbs",
-    verb = "datastore.health",
-    role = "read",
-    description = "Health of every datastore: whether its chunk store is reachable (a store whose backing mount vanished fails its status read), mount and maintenance state, free space, the last GC result, and whether a scheduled verify job covers it and last passed. Read-only."
-)]
-pub async fn pbs_datastore_health(
-    args: DatastoreHealthArgs,
-    _ctx: &ToolCtx,
-) -> Result<DatastoreHealthOutput> {
+pub async fn pbs_datastore_health(args: DatastoreHealthArgs) -> Result<DatastoreHealthOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     datastore_health(&c, args.min_free_pct).await
 }
 
-async fn datastore_health(c: &PbsClient, min_free_pct: u8) -> Result<DatastoreHealthOutput> {
+pub async fn datastore_health(c: &PbsClient, min_free_pct: u8) -> Result<DatastoreHealthOutput> {
     let mut datastores = Vec::new();
     let verify = crate::jobs::raw_jobs(c, crate::jobs::Kind::Verify, None)
         .await
@@ -333,17 +306,7 @@ pub struct NamespaceListOutput {
     pub namespaces: Vec<Namespace>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-78e7-bdca-db528eccd5a7",
-    domain = "pbs",
-    verb = "namespace.list",
-    role = "read",
-    description = "List every namespace in a datastore (the root is `\"\"`)."
-)]
-pub async fn pbs_namespace_list(
-    args: NamespaceListArgs,
-    _ctx: &ToolCtx,
-) -> Result<NamespaceListOutput> {
+pub async fn pbs_namespace_list(args: NamespaceListArgs) -> Result<NamespaceListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     Ok(NamespaceListOutput {
         namespaces: api::namespaces(&c, &args.datastore).await?,
@@ -398,16 +361,11 @@ pub fn namespace_create_steps(store: &str, existing: &[Namespace], ns: &str) -> 
         .collect()
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7da0-b123-50d4fa701c35",
-    description = "Create a namespace (and its missing parents). Dry-run by default.",
-    domain = "pbs",
-    verb = "namespace.create",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_namespace_create(args: NamespaceCreateArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.namespace.create", ctx)?;
+pub async fn pbs_namespace_create(
+    args: NamespaceCreateArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.namespace.create", caller)?;
     const TOOL: &str = "pbs.namespace.create";
     api::validate_ns(&args.ns)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
@@ -418,7 +376,7 @@ pub async fn pbs_namespace_create(args: NamespaceCreateArgs, ctx: &ToolCtx) -> R
         TOOL,
         &args,
         args.execute,
-        ctx.relay_caller().as_ref(),
+        caller,
         &c,
         summary,
         steps,
@@ -455,25 +413,20 @@ pub struct NamespaceDeleteArgs {
     pub execute: bool,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7a15-9da4-5bdbd50be6cc",
-    description = "Delete a namespace. Dry-run by default.",
-    domain = "pbs",
-    verb = "namespace.delete",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_namespace_delete(args: NamespaceDeleteArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.namespace.delete", ctx)?;
+pub async fn pbs_namespace_delete(
+    args: NamespaceDeleteArgs,
+    caller: Option<&CallerIdentity>,
+) -> Result<Change> {
+    require_caller_admin("pbs.namespace.delete", caller)?;
     api::validate_ns(&args.ns)?;
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    namespace_delete(&c, &args, ctx.relay_caller().as_ref()).await
+    namespace_delete(&c, &args, caller).await
 }
 
 async fn namespace_delete(
     c: &PbsClient,
     args: &NamespaceDeleteArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
+    caller: Option<&CallerIdentity>,
 ) -> Result<Change> {
     const TOOL: &str = "pbs.namespace.delete";
     let existing = api::namespaces(c, &args.datastore).await?;
@@ -589,14 +542,7 @@ pub struct TaskListOutput {
     pub tasks: Vec<Task>,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7ded-b415-d54762f94d4e",
-    domain = "pbs",
-    verb = "task.list",
-    role = "read",
-    description = "List recent PBS tasks, newest first."
-)]
-pub async fn pbs_task_list(args: TaskListArgs, _ctx: &ToolCtx) -> Result<TaskListOutput> {
+pub async fn pbs_task_list(args: TaskListArgs) -> Result<TaskListOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     let f = TaskFilter {
         store: args.datastore,
@@ -639,14 +585,7 @@ pub struct TaskDetailOutput {
     pub log_total: u64,
 }
 
-#[orca_tool(
-    id = "01a267d5-278b-7c3d-96d1-86fd7ee7a8b9",
-    domain = "pbs",
-    verb = "task.detail",
-    role = "read",
-    description = "One task's status and log, read through the API."
-)]
-pub async fn pbs_task_detail(args: TaskDetailArgs, _ctx: &ToolCtx) -> Result<TaskDetailOutput> {
+pub async fn pbs_task_detail(args: TaskDetailArgs) -> Result<TaskDetailOutput> {
     let c = endpoint::connect(args.endpoint.as_deref()).await?;
     task_detail(&c, &args.upid, args.log_start, args.log_limit).await
 }

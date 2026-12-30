@@ -1,12 +1,9 @@
 //! Dry-run plans and their application.
 //!
-//! A mutating verb reads current state, derives the API calls that would close
-//! the gap, and either returns them as an [`ExecutionPlan`] or runs them in
-//! order. Mutating verbs set `execute_gated = false` and own `execute`, because
-//! the central gate can only return a generic plan while these verbs can name
-//! each API call. Opting out of the central gate also opts out of the role
-//! check it runs, so [`require_admin`] replaces it, and runs before the dry run
-//! too: an admin verb's plan reveals what an admin could change.
+//! A mutating function reads current state, derives the API calls that would
+//! close the gap, and either returns them as an [`ExecutionPlan`] or runs them
+//! in order. [`plan_or_apply`] checks the caller is an admin before the dry run
+//! too: an admin function's plan reveals what an admin could change.
 
 use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
 use plugin_toolkit::contract::CallerIdentity;
@@ -515,7 +512,10 @@ mod admin_gate_tests {
                     crate::endpoint::test_store::ctx().with_auth(user()),
                     relayed,
                 ] {
-                    let err = $f(Default::default(), &ctx).await.err().expect($verb);
+                    let err = $f(Default::default(), ctx.relay_caller().as_ref())
+                        .await
+                        .err()
+                        .expect($verb);
                     let msg = err.to_string();
                     assert!(
                         msg.contains($verb) && msg.contains("permission denied"),
