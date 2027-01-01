@@ -1,8 +1,3 @@
-//! TLS policy for the PBS API. PBS serves a self-signed `proxy.pem` by
-//! default, so a caller either pins its SHA-256 fingerprint (what
-//! `proxmox-backup-manager cert info` and the PBS dashboard print) or opts in
-//! to `insecure` explicitly. Verification is never dropped implicitly.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,12 +8,10 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 
-/// SHA-256 of the server's end-entity certificate (DER).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
-    /// Accepts `AA:BB:…` (any case) or 64 bare hex digits.
     pub fn parse(s: &str) -> Result<Self> {
         let hex: String = s.trim().chars().filter(|c| *c != ':').collect();
         if hex.len() != 64 {
@@ -60,17 +53,12 @@ impl fmt::Debug for Fingerprint {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TlsPolicy {
-    /// System trust roots and hostname checks.
     Verify,
-    /// Accept exactly the certificate with this fingerprint.
     Pinned(Fingerprint),
-    /// No verification. Only from an explicit `insecure` on the endpoint.
     Insecure,
 }
 
 impl TlsPolicy {
-    /// A pin wins over `insecure`: having both means the operator knows the
-    /// certificate, so there is no reason to accept any other.
     pub fn from_config(fingerprint: Option<Fingerprint>, insecure: bool) -> Self {
         match (fingerprint, insecure) {
             (Some(fp), _) => Self::Pinned(fp),
@@ -79,17 +67,11 @@ impl TlsPolicy {
         }
     }
 
-    /// Whether the unauthenticated reachability probe must skip CA checks.
-    /// A pinned endpoint is still self-signed; the pin is enforced on the
-    /// authenticated client, not the probe.
     pub fn probe_insecure(&self) -> bool {
         !matches!(self, Self::Verify)
     }
 }
 
-/// Accepts the one certificate whose SHA-256 matches the pin, ignoring CA chain
-/// and hostname, but still verifies handshake signatures so the peer must hold
-/// that certificate's private key.
 #[derive(Debug)]
 pub struct PinVerifier {
     pin: Fingerprint,
@@ -148,7 +130,6 @@ impl ServerCertVerifier for PinVerifier {
     }
 }
 
-/// rustls client config that trusts only `pin`.
 pub fn pinned_client_config(pin: Fingerprint) -> Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(PinVerifier::new(pin, &provider));

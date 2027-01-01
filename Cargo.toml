@@ -1,6 +1,6 @@
 [package]
 name = "pbs"
-version = "0.0.0"
+version = "0.0.9"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2021"
 description = "Proxmox Backup Server — orca service-backend for backup datastores and jobs"
@@ -17,20 +17,13 @@ crate-type = ["rlib"]
 name = "pbs"
 path = "src/main.rs"
 
-# Registers a ServiceBackend and the `pbs.` tool surface over the orca socket,
-# reaching orca through plugin-toolkit alone.
 [dependencies]
-plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "http"] }
-# Outside the toolkit: a custom certificate verifier that pins
-# PBS's self-signed cert by fingerprint, handed to reqwest as a preconfigured
-# rustls config. Same version reqwest already links.
+plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "feat/core-complete", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "http"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-# O_NOFOLLOW for reading and writing PBS config files as root inside a
-# volume the container can plant symlinks in.
 libc = "0.2"
 
 [dev-dependencies]
-plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "http"] }
+plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "feat/core-complete", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "http"] }
 tokio    = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
 tempfile = "3"
 

@@ -1,10 +1,3 @@
-//! Typed client for the PBS REST API (`/api2/json`, port 8007).
-//!
-//! Requests go through a [`Transport`] so every call site is testable against
-//! recorded fixtures; production uses [`ReqwestTransport`]. The API token
-//! secret never appears in `Debug` output or in an error: every error string is
-//! passed through [`ApiToken::redact`] before it leaves this module.
-
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -81,7 +74,6 @@ pub trait Transport: Send + Sync {
     fn send(&self, call: HttpCall) -> BoxFut<'_, Result<HttpReply>>;
 }
 
-/// The real HTTPS transport, honouring the endpoint's [`TlsPolicy`].
 pub struct ReqwestTransport {
     http: plugin_toolkit::reqwest::Client,
 }
@@ -126,7 +118,6 @@ impl Transport for ReqwestTransport {
     }
 }
 
-/// A PBS API token: `<user>@<realm>!<tokenid>` plus its secret.
 #[derive(Clone)]
 pub struct ApiToken {
     id: String,
@@ -156,7 +147,6 @@ impl ApiToken {
         format!("PBSAPIToken={}:{}", self.id, self.secret)
     }
 
-    /// Replace every occurrence of the secret in `text`.
     pub fn redact(&self, text: &str) -> String {
         redact_secret(text, &self.secret)
     }
@@ -175,8 +165,6 @@ pub fn redact_secret(text: &str, secret: &str) -> String {
     plugin_toolkit::scrub::redact_values(text, &[secret])
 }
 
-/// `<user>@<realm>!<tokenid>`: the shape PBS expects before the `:` in the
-/// `PBSAPIToken` header.
 pub fn validate_token_id(id: &str) -> Result<()> {
     let (user, token) = id
         .split_once('!')
@@ -207,8 +195,6 @@ impl fmt::Debug for PbsClient {
     }
 }
 
-/// Successful response envelope. Some endpoints (task log) put siblings such as
-/// `total` next to `data`, so the whole object is kept.
 #[derive(Debug, Clone)]
 pub struct Envelope {
     pub data: Value,
@@ -216,8 +202,6 @@ pub struct Envelope {
 }
 
 impl PbsClient {
-    /// `base` is the server origin (`https://host:8007`); `/api2/json` is added
-    /// here.
     pub fn new(base: &str, token: ApiToken, transport: Box<dyn Transport>) -> Self {
         let trimmed = base.trim_end_matches('/');
         let base = trimmed
@@ -231,7 +215,6 @@ impl PbsClient {
         }
     }
 
-    /// Same server and transport, other credentials.
     pub fn with_token(&self, token: ApiToken) -> Self {
         Self {
             base: self.base.clone(),
@@ -276,7 +259,6 @@ impl PbsClient {
         self.decode(self.call(Method::Delete, path, query, None).await?)
     }
 
-    /// HTTP status of an authenticated GET; any status is a success here.
     pub async fn status_of(&self, path: &str) -> Result<u16> {
         let reply = self
             .transport
@@ -359,8 +341,6 @@ fn parse_reply(what: &str, reply: HttpReply) -> Result<Envelope> {
     Ok(Envelope { data, extra: obj })
 }
 
-/// PBS reports failures as `{"message": …}` or, for parameter errors,
-/// `{"errors": {"param": "why"}}`.
 fn error_message(parsed: Option<&Value>, raw: &[u8]) -> String {
     if let Some(v) = parsed {
         let mut parts = Vec::new();
@@ -387,8 +367,6 @@ fn error_message(parsed: Option<&Value>, raw: &[u8]) -> String {
         .to_string()
 }
 
-/// Percent-encode one path segment or query component (RFC 3986 unreserved
-/// characters pass through).
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -411,14 +389,10 @@ fn encode_query(query: &[(&str, String)]) -> String {
 
 #[cfg(test)]
 pub(crate) mod mock {
-    //! Recorded-fixture transport: every request is matched by method + path
-    //! (query ignored unless the route includes one) and logged for assertions.
-
     use std::sync::{Arc, Mutex};
 
     use super::*;
 
-    /// `(method, path, status, body)`.
     type Fixture = (Method, String, u16, String);
 
     #[derive(Clone, Default)]
@@ -432,8 +406,6 @@ pub(crate) mod mock {
             Self::default()
         }
 
-        /// Register a reply. Later registrations for the same route win, so a
-        /// test can change what PBS returns between steps.
         pub fn on(&self, method: Method, path: &str, status: u16, body: &str) -> &Self {
             self.routes
                 .lock()
@@ -454,7 +426,6 @@ pub(crate) mod mock {
             )
         }
 
-        /// `METHOD /path` of every call made, in order.
         pub fn log(&self) -> Vec<String> {
             self.calls
                 .lock()
@@ -631,8 +602,6 @@ mod tests {
         assert_eq!(c.base(), "https://h:8007");
     }
 
-    /// The real transport against a one-shot local HTTP server: proves the
-    /// header and body survive reqwest, independent of the mock.
     #[tokio::test]
     async fn reqwest_transport_round_trips_against_a_local_server() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

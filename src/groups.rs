@@ -1,68 +1,56 @@
-//! Backup groups, snapshots, prune and garbage collection:
-//! `pbs.group.{list,delete}`, `pbs.snapshot.list`, `pbs.prune`,
-//! `pbs.gc.{detail,run}`.
-
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::{Map, Value};
 
-use crate::api::{self, GcStatus};
+use crate::api;
 use crate::client::{encode, PbsClient};
-use crate::endpoint;
+use crate::instance;
 use crate::plan::{self, ApiCall, Change, Step};
-use crate::times::{self, When, Zones};
+use crate::times;
 
-/// Fleet retention policy: keep the last 10 snapshots per group.
 pub const DEFAULT_KEEP_LAST: u64 = 10;
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(partial_eq, rename_all = "kebab-case")]
 pub struct Group {
     pub backup_type: String,
     pub backup_id: String,
-    #[serde(default)]
+    #[orca(default)]
     pub backup_count: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub last_backup: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub comment: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct Verification {
     #[orca(description = "`ok` or `failed`.")]
     pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub upid: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(partial_eq, rename_all = "kebab-case")]
 pub struct Snapshot {
     pub backup_type: String,
     pub backup_id: String,
     pub backup_time: i64,
-    #[serde(default)]
+    #[orca(default)]
     pub protected: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub verification: Option<Verification>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(partial_eq, rename_all = "kebab-case")]
 pub struct PruneEntry {
     pub backup_type: String,
     pub backup_id: String,
     pub backup_time: i64,
     pub keep: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub protected: bool,
 }
 
@@ -98,7 +86,6 @@ pub async fn snapshots(
     c.get(&store_path(store, "/snapshots"), &q).await
 }
 
-/// Resolve the datastore set: the named ones, or every datastore when `all`.
 async fn datastores(c: &PbsClient, named: &[String], all: bool) -> Result<Vec<String>> {
     match (named.is_empty(), all) {
         (false, false) => Ok(named.to_vec()),
@@ -112,7 +99,6 @@ async fn datastores(c: &PbsClient, named: &[String], all: bool) -> Result<Vec<St
     }
 }
 
-/// `<store>:ns=<ns|root>:<type>/<id>`, the plan item naming one group.
 pub fn group_target(
     store: &str,
     ns: &Option<String>,
@@ -123,44 +109,33 @@ pub fn group_target(
     format!("{store}:ns={ns}:{backup_type}/{backup_id}")
 }
 
-fn offset(s: &Option<String>) -> Result<Option<i32>> {
-    s.as_deref().map(times::parse_offset).transpose()
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.group.{list,delete}
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct GroupListArgs {
     #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
+    #[orca(default)]
+    pub instance: Option<String>,
     #[orca(description = "Datastores to list. Repeatable; omit for every datastore.")]
     #[arg(long = "datastore")]
-    #[serde(default)]
+    #[orca(default)]
     pub datastores: Vec<String>,
     #[orca(description = "Namespace; omit for the root.")]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub ns: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct DatastoreGroups {
     pub datastore: String,
     pub groups: Vec<Group>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct GroupListOutput {
     pub datastores: Vec<DatastoreGroups>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278a-7021-a288-130fbd4fa3dc",
     domain = "pbs",
     verb = "group.list",
@@ -168,7 +143,7 @@ pub struct GroupListOutput {
     description = "Backup groups in one namespace, across one or more datastores."
 )]
 pub async fn pbs_group_list(args: GroupListArgs, _ctx: &ToolCtx) -> Result<GroupListOutput> {
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
+    let c = instance::connect(args.instance.as_deref()).await?;
     let stores = datastores(&c, &args.datastores, args.datastores.is_empty()).await?;
     let mut out = Vec::new();
     for s in stores {
@@ -180,24 +155,23 @@ pub async fn pbs_group_list(args: GroupListArgs, _ctx: &ToolCtx) -> Result<Group
     Ok(GroupListOutput { datastores: out })
 }
 
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct GroupDeleteArgs {
     #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
+    #[orca(default)]
+    pub instance: Option<String>,
     #[orca(description = "Datastores to delete from. Repeatable.")]
     #[arg(long = "datastore")]
-    #[serde(default)]
+    #[orca(default)]
     pub datastores: Vec<String>,
     #[orca(
         description = "Delete from every datastore that holds the group, including sync targets that keep a replica of it."
     )]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub all_datastores: bool,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub ns: Option<String>,
     #[orca(description = "`vm`, `ct` or `host`.")]
     #[arg(long)]
@@ -208,16 +182,13 @@ pub struct GroupDeleteArgs {
         description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
     )]
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<String>,
-    #[arg(long)]
-    #[serde(default)]
+    #[arg(skip)]
+    #[orca(skip)]
     pub execute: bool,
 }
 
-/// One delete step per datastore that holds the group. Each target ends in
-/// `#<snapshots>@<last backup>`, so a group that gained or lost snapshots
-/// after the dry run no longer matches the confirmed item.
 pub fn group_delete_steps(
     found: &[(String, Vec<Group>)],
     ns: &Option<String>,
@@ -268,17 +239,22 @@ pub fn group_delete_steps(
     (steps, notes)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278a-7072-a3a9-d956dd5f0da2",
     description = "Delete a backup group (all its snapshots) from one or more datastores. Chunks are freed by the next GC. Dry-run by default.",
     domain = "pbs",
     verb = "group.delete",
     role = "admin",
-    execute_gated = false
+    core_planned = false,
+    dry_run_aware = true
 )]
 pub async fn pbs_group_delete(args: GroupDeleteArgs, ctx: &ToolCtx) -> Result<Change> {
+    let args = GroupDeleteArgs {
+        execute: !ctx.dry_run(),
+        ..args
+    };
     require_admin("pbs.group.delete", ctx)?;
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
+    let c = instance::connect(args.instance.as_deref()).await?;
     group_delete(&c, &args, ctx.relay_caller().as_ref()).await
 }
 
@@ -319,43 +295,36 @@ async fn group_delete(
     .await
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.snapshot.list
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct SnapshotListArgs {
     #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
+    #[orca(default)]
+    pub instance: Option<String>,
     #[arg(long)]
     pub datastore: String,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub ns: Option<String>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub backup_type: Option<String>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub backup_id: Option<String>,
     #[orca(description = "Only snapshots whose last verification failed.")]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub failed_only: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct VerifySummary {
     pub ok: u64,
     pub failed: u64,
     pub unverified: u64,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct SnapshotListOutput {
     pub datastore: String,
     pub verify: VerifySummary,
@@ -374,7 +343,7 @@ pub fn summarize(snaps: &[Snapshot]) -> VerifySummary {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278a-77f5-a71e-e89fa210102e",
     domain = "pbs",
     verb = "snapshot.list",
@@ -385,7 +354,7 @@ pub async fn pbs_snapshot_list(
     args: SnapshotListArgs,
     _ctx: &ToolCtx,
 ) -> Result<SnapshotListOutput> {
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
+    let c = instance::connect(args.instance.as_deref()).await?;
     let mut snaps = snapshots(
         &c,
         &args.datastore,
@@ -408,69 +377,63 @@ pub async fn pbs_snapshot_list(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.prune
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct PruneArgs {
     #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
+    #[orca(default)]
+    pub instance: Option<String>,
     #[arg(long)]
     pub datastore: String,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub ns: Option<String>,
     #[orca(
         description = "Limit to one backup type (`vm`, `ct`, `host`). Required unless `all_groups`."
     )]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub backup_type: Option<String>,
     #[orca(description = "Prune every group in the namespace.")]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub all_groups: bool,
     #[orca(description = "Limit to one backup id (requires `backup_type`).")]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub backup_id: Option<String>,
     #[orca(
         description = "Snapshots to keep per group. Defaults to 10 when no keep option is given."
     )]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_last: Option<u64>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_hourly: Option<u64>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_daily: Option<u64>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_weekly: Option<u64>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_monthly: Option<u64>,
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub keep_yearly: Option<u64>,
     #[orca(
         description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
     )]
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<String>,
-    #[arg(long)]
-    #[serde(default)]
+    #[arg(skip)]
+    #[orca(skip)]
     pub execute: bool,
 }
 
 impl PruneArgs {
-    /// The `keep-*` options sent to PBS, with the fleet default applied.
     pub fn keep(&self) -> Map<String, Value> {
         let mut m = Map::new();
         let opts = [
@@ -509,7 +472,6 @@ fn prune_body(
     Value::Object(body)
 }
 
-/// One step per group that would lose snapshots, from PBS's own dry run.
 pub fn prune_steps(
     store: &str,
     keep: &Map<String, Value>,
@@ -562,17 +524,22 @@ pub fn prune_steps(
         .collect()
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278a-762f-91b1-49d28b0f0722",
     domain = "pbs",
     verb = "prune",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Prune snapshots per group. Keeps the last 10 by default (the fleet policy). The plan comes from PBS's own prune dry run. Freed chunks are reclaimed by the next GC. Dry-run by default."
 )]
 pub async fn pbs_prune(args: PruneArgs, ctx: &ToolCtx) -> Result<Change> {
+    let args = PruneArgs {
+        execute: !ctx.dry_run(),
+        ..args
+    };
     require_admin("pbs.prune", ctx)?;
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
+    let c = instance::connect(args.instance.as_deref()).await?;
     prune(&c, &args, ctx.relay_caller().as_ref()).await
 }
 
@@ -630,137 +597,6 @@ async fn prune(
         steps,
         vec![],
         Some(&args.items),
-    )
-    .await
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.gc.{detail,run}
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
-pub struct GcDetailArgs {
-    #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[arg(long)]
-    pub datastore: String,
-    #[orca(description = "Also render times at this offset (`-06:00`), e.g. the caller's zone.")]
-    #[arg(long)]
-    #[serde(default)]
-    pub utc_offset: Option<String>,
-}
-
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-pub struct PendingRemovals {
-    pub chunks: u64,
-    pub bytes: u64,
-    pub why: String,
-}
-
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-pub struct GcDetailOutput {
-    pub datastore: String,
-    #[orca(description = "Zone PBS evaluates the GC schedule in.")]
-    pub server_timezone: String,
-    pub status: GcStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run: Option<When>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_run: Option<When>,
-    pub pending_removals: PendingRemovals,
-}
-
-pub fn gc_detail(store: &str, status: GcStatus, zone: String, zones: Zones) -> GcDetailOutput {
-    GcDetailOutput {
-        datastore: store.to_string(),
-        server_timezone: zone,
-        last_run: status.last_run_endtime.map(|e| When::new(e, zones)),
-        next_run: status.next_run.map(|e| When::new(e, zones)),
-        pending_removals: PendingRemovals {
-            chunks: status.pending_chunks,
-            bytes: status.pending_bytes,
-            why: "unreferenced chunks GC kept because they were touched within 24h 5min of its \
-                  start; a later GC frees them"
-                .into(),
-        },
-        status,
-    }
-}
-
-#[orca_tool(
-    id = "01a267d5-278a-7420-aeb2-4c8d46a4a166",
-    domain = "pbs",
-    verb = "gc.detail",
-    role = "read",
-    description = "Last GC result, schedule, and the pending removals the last run kept."
-)]
-pub async fn pbs_gc_detail(args: GcDetailArgs, _ctx: &ToolCtx) -> Result<GcDetailOutput> {
-    let off = offset(&args.utc_offset)?;
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    let status = api::gc_status(&c, &args.datastore).await?;
-    let (zone, server) = times::server_clock(&c).await;
-    Ok(gc_detail(
-        &args.datastore,
-        status,
-        zone,
-        Zones { server, local: off },
-    ))
-}
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
-pub struct GcRunArgs {
-    #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[arg(long)]
-    pub datastore: String,
-    #[arg(long)]
-    #[serde(default)]
-    pub execute: bool,
-}
-
-#[orca_tool(
-    id = "01a267d5-278a-75c2-bd7f-b7753e08d6c3",
-    domain = "pbs",
-    verb = "gc.run",
-    role = "admin",
-    execute_gated = false,
-    description = "Start garbage collection on a datastore. Returns the task UPID on execute."
-)]
-pub async fn pbs_gc_run(args: GcRunArgs, ctx: &ToolCtx) -> Result<Change> {
-    require_admin("pbs.gc.run", ctx)?;
-    const TOOL: &str = "pbs.gc.run";
-    let c = endpoint::connect(args.endpoint.as_deref()).await?;
-    let status = api::gc_status(&c, &args.datastore).await?;
-    let steps = vec![Step::new(
-        &args.datastore,
-        "start-gc",
-        ApiCall::Post {
-            path: store_path(&args.datastore, "/gc"),
-            body: json!({}),
-        },
-    )
-    .detail("starts a task; follow it with pbs.task.detail")];
-    let notes = vec![format!(
-        "last run kept {} chunks ({} bytes) pending removal",
-        status.pending_chunks, status.pending_bytes
-    )];
-    let summary = format!("garbage-collect {}", args.datastore);
-    plan::plan_or_apply(
-        TOOL,
-        &args,
-        args.execute,
-        ctx.relay_caller().as_ref(),
-        &c,
-        summary,
-        steps,
-        notes,
-        None,
     )
     .await
 }
@@ -1011,28 +847,8 @@ mod tests {
     }
 
     #[test]
-    fn gc_detail_surfaces_pending_removals() {
-        let st: GcStatus = serde_json::from_value(data(GC_STATUS)).unwrap();
-        let d = gc_detail(
-            "main",
-            st,
-            "UTC".into(),
-            Zones {
-                server: Some(0),
-                local: None,
-            },
-        );
-        assert_eq!(d.pending_removals.chunks, 3);
-        assert_eq!(d.pending_removals.bytes, 7_340_032);
-        assert!(d.pending_removals.why.contains("24h 5min"));
-        let next = d.next_run.unwrap();
-        assert_eq!(next.epoch, 1_759_636_800);
-        assert!(next.server.is_some() && next.local.is_none());
-    }
-
-    #[test]
     fn group_delete_requires_an_explicit_datastore_choice() {
-        let rt = crate::endpoint::test_store::rt();
+        let rt = crate::instance::test_store::rt();
         let m = MockTransport::new();
         let c = m.client();
         assert!(rt.block_on(datastores(&c, &[], false)).is_err());

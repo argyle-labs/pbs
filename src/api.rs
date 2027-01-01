@@ -1,161 +1,141 @@
-//! Typed PBS API calls. Field names follow the PBS 4.x API schema
-//! (kebab-case on the wire); unknown fields are ignored so a newer server
-//! does not break decoding.
-
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
 
 use crate::client::{encode, PbsClient};
 
-/// The local node. PBS accepts `localhost` for its own node name.
-const NODE: &str = "localhost";
+pub const NODE: &str = "localhost";
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(partial_eq, rename_all = "kebab-case")]
 pub struct Datastore {
     pub store: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub comment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub backend_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub mount_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub maintenance: Option<String>,
 }
 
-#[orca_struct(default)]
-#[derive(PartialEq)]
+#[orca::object(default, partial_eq)]
 pub struct TypeCounts {
-    #[serde(default)]
+    #[orca(default)]
     pub groups: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub snapshots: u64,
 }
 
-#[orca_struct(default)]
-#[derive(PartialEq)]
+#[orca::object(default, partial_eq)]
 pub struct Counts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub ct: Option<TypeCounts>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub host: Option<TypeCounts>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub vm: Option<TypeCounts>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub other: Option<TypeCounts>,
 }
 
-#[orca_struct(default)]
-#[orca(
-    description = "Garbage-collection result and schedule. `pending_*` are chunks GC found unreferenced but kept because their atime is inside the safety window (24h 5min); they are freed by a later run, not this one."
-)]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(default, partial_eq, rename_all = "kebab-case")]
 pub struct GcStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub store: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub schedule: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub last_run_state: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub last_run_endtime: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub next_run: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub duration: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub upid: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub disk_bytes: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub disk_chunks: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub index_data_bytes: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub index_file_count: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub pending_bytes: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub pending_chunks: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub removed_bytes: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub removed_chunks: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub removed_bad: u64,
-    #[serde(default)]
+    #[orca(default)]
     pub still_bad: u64,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[orca::object(partial_eq, rename_all = "kebab-case")]
 pub struct DatastoreStatus {
     pub total: u64,
     pub used: u64,
     pub avail: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub backend_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub counts: Option<Counts>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub gc_status: Option<GcStatus>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct Namespace {
     #[orca(description = "Full path, `\"\"` for the datastore root.")]
     pub ns: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub comment: Option<String>,
 }
 
-#[orca_struct(verbatim)]
-#[derive(PartialEq)]
+#[orca::object(verbatim, partial_eq)]
 pub struct Task {
     pub upid: String,
-    #[serde(default)]
+    #[orca(default)]
     pub node: String,
-    #[serde(default)]
+    #[orca(default)]
     pub starttime: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub endtime: Option<i64>,
     #[orca(
         description = "Exit status once finished (`OK`, `WARNINGS: n`, an error); absent while running."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub status: Option<String>,
     pub user: String,
     pub worker_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub worker_id: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct TaskStatus {
     pub upid: String,
     #[orca(description = "`running` or `stopped`.")]
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub exitstatus: Option<String>,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub task_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub id: Option<String>,
     pub user: String,
-    #[serde(default)]
+    #[orca(default)]
     pub starttime: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub endtime: Option<i64>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct LogLine {
     pub n: u64,
     pub t: String,
@@ -178,36 +158,33 @@ pub struct TaskFilter {
     pub limit: u64,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct UserToken {
     #[orca(description = "Full auth id, `user@realm!name`.")]
     pub tokenid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub enable: Option<bool>,
     #[orca(description = "UNIX epoch; `0` or absent means never.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub expire: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub comment: Option<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct User {
     pub userid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub enable: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub expire: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub comment: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub tokens: Vec<UserToken>,
 }
 
-#[orca_struct(verbatim)]
-#[derive(PartialEq)]
+#[orca::object(verbatim, partial_eq)]
 pub struct AclEntry {
     pub path: String,
     #[orca(description = "User, token (`user@realm!name`) or group id.")]
@@ -215,16 +192,10 @@ pub struct AclEntry {
     #[orca(description = "`user` (users and tokens) or `group`.")]
     pub ugid_type: String,
     pub roleid: String,
-    #[serde(default = "yes")]
+    #[orca(default = true)]
     pub propagate: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
-/// Mirrors PBS `User::is_active`: an expiry of 0 or below means never, and
-/// one equal to `now` has already expired.
 pub fn is_active(enable: Option<bool>, expire: Option<i64>, now: i64) -> bool {
     enable != Some(false) && expire.is_none_or(|e| e <= 0 || e > now)
 }
@@ -238,8 +209,6 @@ pub async fn acls(c: &PbsClient) -> Result<Vec<AclEntry>> {
     Ok(acls_with_digest(c).await?.0)
 }
 
-/// ACL entries plus the `acl.cfg` digest, which an ACL write can echo back
-/// so PBS refuses it if the file changed since this read.
 pub async fn acls_with_digest(c: &PbsClient) -> Result<(Vec<AclEntry>, Option<String>)> {
     let env = c.get_envelope("/access/acl", &[]).await?;
     let entries =
@@ -252,7 +221,7 @@ pub async fn acls_with_digest(c: &PbsClient) -> Result<(Vec<AclEntry>, Option<St
     Ok((entries, digest))
 }
 
-fn store_path(store: &str, rest: &str) -> String {
+pub fn store_path(store: &str, rest: &str) -> String {
     format!("/admin/datastore/{}{rest}", encode(store))
 }
 
@@ -273,7 +242,6 @@ pub async fn namespaces(c: &PbsClient, store: &str) -> Result<Vec<Namespace>> {
     c.get(&store_path(store, "/namespace"), &[]).await
 }
 
-/// Create `name` under `parent` (`""` = root). Returns nothing useful.
 pub async fn create_namespace(c: &PbsClient, store: &str, parent: &str, name: &str) -> Result<()> {
     let mut body = json!({ "name": name });
     if !parent.is_empty() {
@@ -283,8 +251,6 @@ pub async fn create_namespace(c: &PbsClient, store: &str, parent: &str, name: &s
     Ok(())
 }
 
-/// Delete `ns`. With `delete_groups` every backup group beneath it goes too;
-/// without it PBS refuses a non-empty namespace.
 pub async fn delete_namespace(
     c: &PbsClient,
     store: &str,
@@ -328,9 +294,6 @@ pub async fn task_status(c: &PbsClient, upid: &str) -> Result<TaskStatus> {
         .await
 }
 
-/// Read the task log through the API. The CLI equivalent
-/// (`proxmox-backup-manager task log`) follows a running task and never
-/// returns, so it is unusable from a verb.
 pub async fn task_log(c: &PbsClient, upid: &str, start: u64, limit: u64) -> Result<TaskLog> {
     let env = c
         .get_envelope(
@@ -353,8 +316,6 @@ pub async fn task_log(c: &PbsClient, upid: &str, start: u64, limit: u64) -> Resu
     })
 }
 
-/// What a namespace subtree holds, so a destructive plan item can be bound to
-/// the contents the operator saw.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NsContents {
     pub groups: u64,
@@ -363,8 +324,6 @@ pub struct NsContents {
 }
 
 impl NsContents {
-    /// `g<groups>.s<snapshots>@<last backup epoch>`. No commas: the CLI
-    /// splits `--items` on them.
     pub fn fingerprint(&self) -> String {
         format!("g{}.s{}@{}", self.groups, self.snapshots, self.last_backup)
     }
@@ -379,9 +338,6 @@ struct GroupCount {
     last_backup: i64,
 }
 
-/// Groups and snapshots in `ns` and every namespace below it. The groups
-/// endpoint lists one level, so each child namespace from `existing` is read
-/// too.
 pub async fn ns_contents(
     c: &PbsClient,
     store: &str,
@@ -406,7 +362,6 @@ pub async fn ns_contents(
     Ok(out)
 }
 
-/// Namespace paths that must be created, parent first, for `ns` to exist.
 pub fn missing_namespace_chain(existing: &[Namespace], ns: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut parent = String::new();
@@ -424,7 +379,6 @@ pub fn missing_namespace_chain(existing: &[Namespace], ns: &str) -> Vec<(String,
     out
 }
 
-/// PBS namespace components: `[A-Za-z0-9_][A-Za-z0-9._-]*`, at most 7 deep.
 pub fn validate_ns(ns: &str) -> Result<()> {
     let parts: Vec<&str> = ns.split('/').collect();
     if ns.is_empty() || parts.len() > 7 {
@@ -446,7 +400,6 @@ pub fn validate_ns(ns: &str) -> Result<()> {
 pub(crate) mod fixtures {
     use plugin_toolkit::serde_json::{self, Value};
 
-    /// The `data` member of a recorded fixture.
     pub fn data(raw: &str) -> Value {
         let v: Value = serde_json::from_str(raw).unwrap();
         v["data"].clone()
@@ -463,13 +416,11 @@ pub(crate) mod fixtures {
     pub const ACL_LIST: &str = include_str!("../tests/fixtures/acl_list.json");
     pub const TOKEN_CREATE: &str = include_str!("../tests/fixtures/token_create.json");
     pub const TOKEN_REGENERATE: &str = include_str!("../tests/fixtures/token_regenerate.json");
-    pub const SYNC_LIST: &str = include_str!("../tests/fixtures/sync_list.json");
     pub const VERIFY_LIST: &str = include_str!("../tests/fixtures/verify_list.json");
     pub const GROUPS_LIST: &str = include_str!("../tests/fixtures/groups_list.json");
     pub const SNAPSHOTS_LIST: &str = include_str!("../tests/fixtures/snapshots_list.json");
     pub const PRUNE_DRY_RUN: &str = include_str!("../tests/fixtures/prune_dry_run.json");
     pub const GROUP_DELETE: &str = include_str!("../tests/fixtures/group_delete.json");
-    pub const NODE_TIME: &str = include_str!("../tests/fixtures/node_time.json");
 }
 
 #[cfg(test)]

@@ -1,13 +1,3 @@
-//! Dry-run plans and their application.
-//!
-//! A mutating verb reads current state, derives the API calls that would close
-//! the gap, and either returns them as an [`ExecutionPlan`] or runs them in
-//! order. Mutating verbs set `execute_gated = false` and own `execute`, because
-//! the central gate can only return a generic plan while these verbs can name
-//! each API call. Opting out of the central gate also opts out of the role
-//! check it runs, so [`require_admin`] replaces it, and runs before the dry run
-//! too: an admin verb's plan reveals what an admin could change.
-
 use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
 use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
@@ -51,8 +41,6 @@ pub struct Step {
     pub action: String,
     pub detail: Option<String>,
     pub call: ApiCall,
-    /// The response carries a secret (a minted token) and is withheld from
-    /// the applied report.
     pub sensitive_result: bool,
 }
 
@@ -77,9 +65,6 @@ impl Step {
         self
     }
 
-    /// The plan item a caller echoes to confirm this step: `<action> <target>`.
-    /// The action is part of it, so a step whose action changed between the
-    /// dry run and execute (enable became regenerate) is not confirmed.
     pub fn item(&self) -> String {
         format!("{} {}", self.action, self.target)
     }
@@ -93,8 +78,7 @@ impl Step {
     }
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct StepOutcome {
     pub target: String,
     pub action: String,
@@ -102,21 +86,19 @@ pub struct StepOutcome {
     pub result: Value,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct Applied {
     #[orca(description = "Always `false`: changes were applied.")]
     pub dry_run: bool,
     pub tool: String,
     pub summary: String,
     pub steps: Vec<StepOutcome>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
-#[orca_struct]
-#[orca(description = "A dry-run plan, or the record of what was applied.")]
-#[serde(untagged)]
+#[orca::object]
+#[orca(untagged)]
 pub enum Change {
     Plan(ExecutionPlan),
     Applied(Applied),
@@ -142,15 +124,10 @@ pub fn plan<A: Serialize>(
     Ok(ExecutionPlan::generic(tool, inputs.into()).detailed(summary, changes))
 }
 
-/// Run `steps` in order and return each raw PBS response. A failure names the
-/// step and what already ran: a partial apply must never read as success.
 pub async fn run(tool: &str, c: &PbsClient, steps: &[Step]) -> Result<Vec<Value>> {
     run_with(tool, c, steps, |_, _| Ok(())).await
 }
 
-/// [`run`], calling `after` on each step's response before the next step
-/// starts, so a result that must be persisted (a minted secret) is never held
-/// across later calls that could fail.
 pub async fn run_with(
     tool: &str,
     c: &PbsClient,
@@ -194,9 +171,6 @@ pub async fn run_with(
     Ok(out)
 }
 
-/// Keep only the steps the caller confirmed by echoing their items
-/// ([`Step::item`], the dry run's change targets), in plan order. Returns the kept steps and a note for
-/// each confirmed item that is no longer planned; those are never acted on.
 pub fn confirm(tool: &str, steps: Vec<Step>, items: &[String]) -> Result<(Vec<Step>, Vec<String>)> {
     if items.is_empty() && !steps.is_empty() {
         bail!(
@@ -215,12 +189,6 @@ pub fn confirm(tool: &str, steps: Vec<Step>, items: &[String]) -> Result<(Vec<St
     Ok((kept, dropped))
 }
 
-/// A confirmed item bound to contents (its target carries `#`) that is no
-/// longer planned is a refusal, not a skip: the backups it named changed or
-/// vanished since the dry run. Called before any write, so nothing else in
-/// the plan runs either. The check is a fresh read just before the writes;
-/// PBS has no conditional delete, so a backup finishing between that read
-/// and the DELETE is still removed.
 pub fn refuse_drifted(tool: &str, steps: &[Step], items: &[String]) -> Result<()> {
     let drifted: Vec<&str> = items
         .iter()
@@ -264,9 +232,6 @@ pub fn applied(
     }
 }
 
-/// The common shape: plan unless `execute`, else authorize, run, report.
-/// With `confirmed`, execute acts only on the plan items the caller echoed
-/// back (see [`confirm`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn plan_or_apply<A: Serialize>(
     tool: &str,
@@ -297,7 +262,6 @@ pub async fn plan_or_apply<A: Serialize>(
     )))
 }
 
-/// A plan item for each step, for a caller to confirm on execute.
 #[cfg(test)]
 pub(crate) fn items(steps: &[Step]) -> Vec<String> {
     steps.iter().map(Step::item).collect()
@@ -498,21 +462,18 @@ mod admin_gate_tests {
         }
     }
 
-    /// Every admin verb refuses a dry run from a non-admin, from a call with no
-    /// caller identity, and from a relayed call whose only identity is the
-    /// host's own, before it reads anything.
     #[tokio::test]
     async fn every_admin_verb_refuses_a_non_admin_dry_run() {
         macro_rules! refused {
             ($f:path, $verb:literal) => {
                 let mut relayed =
-                    crate::endpoint::test_store::ctx().with_auth(crate::plan::admin());
+                    crate::instance::test_store::ctx().with_auth(crate::plan::admin());
                 relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
                     "peer".into(),
                 ));
                 for ctx in [
-                    crate::endpoint::test_store::ctx(),
-                    crate::endpoint::test_store::ctx().with_auth(user()),
+                    crate::instance::test_store::ctx(),
+                    crate::instance::test_store::ctx().with_auth(user()),
                     relayed,
                 ] {
                     let err = $f(Default::default(), &ctx).await.err().expect($verb);
@@ -527,17 +488,8 @@ mod admin_gate_tests {
         }
         refused!(crate::groups::pbs_group_delete, "pbs.group.delete");
         refused!(crate::groups::pbs_prune, "pbs.prune");
-        refused!(crate::groups::pbs_gc_run, "pbs.gc.run");
         refused!(crate::tools::pbs_namespace_create, "pbs.namespace.create");
         refused!(crate::tools::pbs_namespace_delete, "pbs.namespace.delete");
-        refused!(crate::jobs::pbs_sync_job_create, "pbs.sync_job.create");
-        refused!(crate::jobs::pbs_sync_job_update, "pbs.sync_job.update");
-        refused!(crate::jobs::pbs_sync_job_run, "pbs.sync_job.run");
-        refused!(crate::jobs::pbs_verify_job_create, "pbs.verify_job.create");
-        refused!(crate::jobs::pbs_verify_job_update, "pbs.verify_job.update");
-        refused!(crate::jobs::pbs_verify_job_run, "pbs.verify_job.run");
-        refused!(crate::enroll::pbs_host_enroll, "pbs.host.enroll");
-        refused!(crate::enroll::pbs_host_revoke, "pbs.host.revoke");
         refused!(
             crate::config_backup::pbs_config_restore,
             "pbs.config_restore"

@@ -1,22 +1,3 @@
-//! `pbs-config` backup KIND: the server's own `/etc/proxmox-backup`.
-//!
-//! orca's backup domain drives it: `backup.run --kind pbs-config` captures each
-//! instance into a target (smb/fs/…), prunes per that target's retention, and
-//! `backup.restore` writes a capture back. Captures are a plain file tree plus
-//! a manifest of sizes, SHA-256 and owner/mode, never the datastore contents.
-//!
-//! The kind reads the config volume straight off the host running the
-//! container (`<volume root>/<instance>-config/_data`), so it only finds
-//! instances on that host and runs nowhere else. It runs as root over a
-//! directory the container can write, so every path below that directory is
-//! resolved from a directory fd one component at a time without following
-//! symlinks ([`Dir`]).
-//!
-//! `pbs.config_backup.detail` shows the file set and the schedule row;
-//! `pbs.config_restore` restores a capture into a scratch directory and
-//! verifies it; `pbs.config_recover` finishes or rolls back a restore that
-//! was interrupted. Mutating verbs are dry runs by default.
-
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -41,7 +22,6 @@ const BACKUP_PREFIX: &str = "pbs.__backup_pbs_config";
 const DEFAULT_VOLUME_ROOT: &str = "/var/lib/docker/volumes";
 const MANIFEST: &str = "manifest.json";
 const FILES_DIR: &str = "files";
-/// The store's own record of a slot, beside its `payload/`.
 const SLOT_MANIFEST: &str = "manifest.json";
 const MANIFEST_VERSION: u32 = 1;
 const PERMISSION_BITS: u32 = 0o777;
@@ -49,28 +29,17 @@ const PERMISSION_BITS: u32 = 0o777;
 const TEMP_MARK: &str = ".orca-restore-";
 const PREV_MARK: &str = ".orca-prev-";
 const SWAP_MARK: &str = ".orca-swap-";
-/// A marker update in flight, renamed over the marker once fsynced.
 const NEXT_SUFFIX: &str = ".next";
 
-/// Per-file and whole-config read limits; PBS configs are a few KiB.
 const FILE_CAP: u64 = 16 << 20;
 const TOTAL_CAP: u64 = 256 << 20;
 
-/// Directory nesting any walk follows; PBS's config is two levels deep.
 const MAX_DEPTH: usize = 32;
 
 const LOCK_ATTEMPTS: u32 = 100;
 const LOCK_RETRY: Duration = Duration::from_millis(100);
 
-/// Fleet retention policy for config backups.
 pub const KEEP_LAST: u32 = 10;
-/// Nightly at 03:10, clear of the 02:40 slot the hand-made willow script runs
-/// in until it is retired.
-pub const SCHEDULE_CRON: &str = "10 3 * * *";
-
-/// Files without which a restored server is not the same server: its users,
-/// ACLs and token secrets, and the keys and certificate clients have pinned.
-/// A capture missing any of them is refused.
 pub const REQUIRED: &[&str] = &[
     "user.cfg",
     "acl.cfg",
@@ -80,8 +49,6 @@ pub const REQUIRED: &[&str] = &[
     "proxy.pem",
 ];
 
-/// Lock files, rotated backups and the `.lock`/`.lck` siblings PBS creates
-/// next to a config file hold no state of their own.
 pub(crate) fn transient(name: &str) -> bool {
     name.starts_with('.') || name.ends_with(".lock") || name.contains(".bak-")
 }
@@ -90,37 +57,6 @@ pub fn retention() -> Retention {
     Retention::keep_last(KEEP_LAST)
 }
 
-pub fn schedule_name(instance: &str) -> String {
-    format!("pbs-config-backup-{instance}")
-}
-
-/// `backup.run` is execute-gated, so the row opts in; the scheduler dispatches
-/// with no caller, which the gate allows.
-pub fn schedule_row(instance: &str) -> Value {
-    json!({
-        "job": "backup.run",
-        "cron": SCHEDULE_CRON,
-        "args": {"kind": KIND, "instance": instance, "execute": true},
-    })
-}
-
-/// `config.upsert` is itself a dry run without `--execute`.
-pub fn apply_schedule(instance: &str) -> String {
-    format!(
-        "orca config upsert schedule {} '{}' --execute",
-        schedule_name(instance),
-        schedule_row(instance)
-    )
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// fd-relative filesystem access
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// A directory opened without following symlinks. Every path below it is
-/// opened one component at a time from this fd with `O_NOFOLLOW`, so a
-/// symlink the container swaps in mid-walk fails the open rather than
-/// redirecting it. Portable across Linux and macOS, unlike `openat2`.
 struct Dir(File);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,18 +115,13 @@ impl Dir {
     fn openat(&self, name: &str, flags: libc::c_int) -> io::Result<File> {
         let c = c_name(name)?;
         let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY;
-        // SAFETY: `c` is a valid C string and `self` owns an open fd.
         let fd = cvt(unsafe { libc::openat(self.fd(), c.as_ptr(), flags, 0o600 as libc::c_uint) })?;
-        // SAFETY: `fd` was just returned by openat and nothing else owns it.
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    /// Type and inode of `name` without following or opening it, so a device
-    /// node or FIFO is classified and never opened.
     fn stat(&self, name: &str) -> io::Result<Option<(Kind, u64)>> {
         let c = c_name(name)?;
         let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: valid C string, open fd; `st` is written on success.
         let r = unsafe {
             libc::fstatat(
                 self.fd(),
@@ -206,7 +137,6 @@ impl Dir {
                 Err(e)
             };
         }
-        // SAFETY: fstatat succeeded and filled `st`.
         let st = unsafe { st.assume_init() };
         let kind = match st.st_mode & libc::S_IFMT {
             libc::S_IFLNK => Kind::Symlink,
@@ -222,18 +152,11 @@ impl Dir {
             .map(Dir)
     }
 
-    /// A regular file only. On Linux the name is resolved once with
-    /// `O_PATH`, which opens nothing, its type checked on that fd, and the
-    /// same inode reopened through `/proc/self/fd`; there is no window for a
-    /// device node to be swapped in. Without `/proc` this fails closed.
     #[cfg(target_os = "linux")]
     fn file(&self, name: &str) -> io::Result<File> {
         reopen_regular(self.openat(name, libc::O_PATH)?, name)
     }
 
-    /// A regular file only: checked before the open and again on the fd.
-    /// `O_NONBLOCK|O_NOCTTY` limit what a device node swapped in between can
-    /// do; Linux closes that window with `O_PATH`.
     #[cfg(not(target_os = "linux"))]
     fn file(&self, name: &str) -> io::Result<File> {
         match self.stat(name)? {
@@ -248,7 +171,6 @@ impl Dir {
         Ok(f)
     }
 
-    /// Created exclusively and `0600` until the caller sets its final mode.
     fn create(&self, name: &str) -> io::Result<File> {
         self.openat(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
     }
@@ -265,59 +187,45 @@ impl Dir {
 
     fn mkdir(&self, name: &str) -> io::Result<()> {
         let c = c_name(name)?;
-        // SAFETY: valid C string, open fd.
         cvt(unsafe { libc::mkdirat(self.fd(), c.as_ptr(), 0o700) }).map(drop)
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let (f, t) = (c_name(from)?, c_name(to)?);
-        // SAFETY: valid C strings, open fd.
         cvt(unsafe { libc::renameat(self.fd(), f.as_ptr(), self.fd(), t.as_ptr()) }).map(drop)
     }
 
-    /// Hard link; `linkat` without `AT_SYMLINK_FOLLOW` never follows `from`.
     fn link(&self, from: &str, to: &str) -> io::Result<()> {
         let (f, t) = (c_name(from)?, c_name(to)?);
-        // SAFETY: valid C strings, open fd.
         cvt(unsafe { libc::linkat(self.fd(), f.as_ptr(), self.fd(), t.as_ptr(), 0) }).map(drop)
     }
 
     fn unlink(&self, name: &str) -> io::Result<()> {
         let c = c_name(name)?;
-        // SAFETY: valid C string, open fd.
         cvt(unsafe { libc::unlinkat(self.fd(), c.as_ptr(), 0) }).map(drop)
     }
 
     fn rmdir(&self, name: &str) -> io::Result<()> {
         let c = c_name(name)?;
-        // SAFETY: valid C string, open fd.
         cvt(unsafe { libc::unlinkat(self.fd(), c.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
     }
 
     fn names(&self) -> io::Result<Vec<String>> {
-        // SAFETY: dup of an fd this value owns.
         let fd = cvt(unsafe { libc::dup(self.fd()) })?;
-        // SAFETY: on success fdopendir owns `fd` and closedir releases it.
         let dirp = unsafe { libc::fdopendir(fd) };
         if dirp.is_null() {
             let e = io::Error::last_os_error();
-            // SAFETY: fdopendir failed, so `fd` is still ours to close.
             unsafe { libc::close(fd) };
             return Err(e);
         }
-        // The dup shares this fd's offset, which an earlier listing left at
-        // the end.
-        // SAFETY: `dirp` is a valid DIR stream until closedir below.
         unsafe { libc::rewinddir(dirp) };
         let mut out = Vec::new();
         let mut not_utf8 = None;
         loop {
-            // SAFETY: `dirp` is valid; the entry is read before the next call.
             let ent = unsafe { libc::readdir(dirp) };
             if ent.is_null() {
                 break;
             }
-            // SAFETY: readdir returned a valid entry with a NUL-terminated name.
             let raw = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
             match raw.to_str() {
                 Ok("." | "..") => {}
@@ -328,10 +236,7 @@ impl Dir {
                 }
             }
         }
-        // SAFETY: `dirp` came from fdopendir and is closed once.
         unsafe { libc::closedir(dirp) };
-        // A lossy name would name a different file, so refuse rather than
-        // skip or mangle it.
         if let Some(name) = not_utf8 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -343,8 +248,6 @@ impl Dir {
     }
 }
 
-/// Refuse to descend past [`MAX_DEPTH`], so a tree the container nests
-/// without end cannot exhaust the stack or fds of a root walk.
 fn descend(depth: usize, rel: &str) -> Result<usize> {
     if depth >= MAX_DEPTH {
         bail!("{rel} is nested deeper than {MAX_DEPTH} directories; refusing to walk it");
@@ -352,7 +255,6 @@ fn descend(depth: usize, rel: &str) -> Result<usize> {
     Ok(depth + 1)
 }
 
-/// The directory `rel_dir` under `root`; `""` is `root` itself.
 fn open_dir(root: &Dir, rel_dir: &str) -> Result<Dir> {
     let mut d = root.try_clone()?;
     if rel_dir.is_empty() {
@@ -379,7 +281,6 @@ fn join_rel(dir: &str, name: &str) -> String {
     }
 }
 
-/// The directory holding `rel`, and `rel`'s last component.
 fn parent_of<'a>(root: &Dir, rel: &'a str) -> Result<(Dir, &'a str)> {
     check_rel(rel)?;
     let (dir, name) = split_rel(rel);
@@ -391,7 +292,6 @@ fn open_rel(root: &Dir, rel: &str) -> Result<File> {
     dir.file(name).with_context(|| format!("open {rel}"))
 }
 
-/// Read a whole file, refusing anything over [`FILE_CAP`].
 fn read_capped(mut f: File, what: &str) -> Result<Vec<u8>> {
     let len = f.metadata()?.len();
     if len > FILE_CAP {
@@ -411,7 +311,6 @@ fn read_rel(root: &Dir, rel: &str) -> Result<Vec<u8>> {
     read_capped(open_rel(root, rel)?, rel)
 }
 
-/// `path`, an `O_PATH` fd, reopened for reading if it is a regular file.
 #[cfg(target_os = "linux")]
 fn reopen_regular(path: File, name: &str) -> io::Result<File> {
     if !path.metadata()?.is_file() {
@@ -429,8 +328,6 @@ fn reopen_regular(path: File, name: &str) -> io::Result<File> {
         })
 }
 
-/// A regular file at an absolute path, never following a final symlink and
-/// never opening anything else, as [`Dir::file`] does.
 #[cfg(target_os = "linux")]
 fn open_regular(path: &Path) -> io::Result<File> {
     let fd = OpenOptions::new()
@@ -452,8 +349,6 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-/// A file outside any container-writable tree (the store's slot record,
-/// docker's state).
 fn read_path(path: &Path) -> Result<Vec<u8>> {
     let f = open_regular(path).with_context(|| format!("open {}", path.display()))?;
     read_capped(f, &path.display().to_string())
@@ -468,7 +363,6 @@ fn apply_meta(f: &File, mode: u32, owner: Option<(u32, u32)>) -> Result<()> {
     Ok(())
 }
 
-/// Remove `name`, tolerating its absence.
 fn discard(dir: &Dir, name: &str) -> io::Result<()> {
     match dir.unlink(name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -476,13 +370,7 @@ fn discard(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Manifest
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(partial_eq, rename_all = "camelCase")]
 pub struct FileEntry {
     #[orca(description = "Path relative to the config directory, `/`-separated.")]
     pub path: String,
@@ -493,9 +381,7 @@ pub struct FileEntry {
     pub gid: u32,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(partial_eq, rename_all = "camelCase")]
 pub struct DirEntry {
     pub path: String,
     pub mode: u32,
@@ -503,32 +389,24 @@ pub struct DirEntry {
     pub gid: u32,
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(partial_eq, rename_all = "camelCase")]
 pub struct Manifest {
     pub version: u32,
     pub instance: String,
     #[orca(description = "Directory the capture was read from.")]
     pub source: String,
     #[orca(description = "Subdirectories, parents before children.")]
-    #[serde(default)]
+    #[orca(default)]
     pub dirs: Vec<DirEntry>,
     pub files: Vec<FileEntry>,
 }
 
 impl Manifest {
-    /// Read and validate a payload's manifest without checking it against
-    /// the backup record; restores use [`verified_manifest`].
     pub fn read(payload: &Path) -> Result<Self> {
         let raw = read_rel(&Dir::open(payload)?, MANIFEST)?;
         Self::parse(&raw, payload)
     }
 
-    /// A manifest names the paths a restore writes as root, so every path
-    /// must be a plain relative path, listed once, under a listed directory;
-    /// no mode may carry setuid, setgid or sticky bits; and no file may
-    /// exceed the read caps.
     fn parse(raw: &[u8], payload: &Path) -> Result<Self> {
         let at = payload.join(MANIFEST).display().to_string();
         let m: Manifest = serde_json::from_slice(raw).with_context(|| format!("parse {at}"))?;
@@ -585,18 +463,12 @@ impl Manifest {
     }
 }
 
-/// What the slot checksum does and does not prove, stated in restore output.
 pub const CHECKSUM_SCOPE: &str = "the backup checksum is stored in the backup store beside the backup, so it detects corruption but not tampering by anyone who can write to the store; orca#478 will hold it in orca's database or key it";
 
-/// The payload's manifest, accepted only if it hashes to the checksum the
-/// backup record holds for it. The record is `manifest.json` in the slot
-/// beside `payload/`; a missing checksum is refused like a wrong one. See
-/// [`CHECKSUM_SCOPE`] for what that proves.
 pub fn verified_manifest(payload: &Path) -> Result<Manifest> {
     Ok(verified_slot(payload)?.0)
 }
 
-/// [`verified_manifest`] and the checksum it matched.
 fn verified_slot(payload: &Path) -> Result<(Manifest, String)> {
     let slot = payload
         .parent()
@@ -620,7 +492,6 @@ fn verified_slot(payload: &Path) -> Result<(Manifest, String)> {
     Ok((Manifest::parse(&raw, payload)?, got))
 }
 
-/// A relative, `/`-separated path with no empty, `.` or `..` segment.
 fn check_rel(p: &str) -> Result<()> {
     let bad = p.is_empty()
         || p.contains('\0')
@@ -632,14 +503,7 @@ fn check_rel(p: &str) -> Result<()> {
     Ok(())
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Capture
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(default)]
-#[orca(description = "What a restored config directory would bring back.")]
-#[derive(PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(default, partial_eq, rename_all = "camelCase")]
 pub struct Verification {
     pub files_checked: usize,
     #[orca(description = "Datastores defined in `datastore.cfg`.")]
@@ -649,12 +513,12 @@ pub struct Verification {
     #[orca(
         description = "Tokens with no secret in `token.shadow`: they exist but can never authenticate. Reported, not fatal, since the source server had them so."
     )]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub orphan_tokens: Vec<String>,
     #[orca(
         description = "Integrity failures: a missing file or a checksum, owner or mode mismatch."
     )]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub problems: Vec<String>,
 }
 
@@ -664,13 +528,10 @@ impl Verification {
     }
 }
 
-/// Every non-transient regular file under `dir`, relative and sorted.
-/// Symlinks are skipped, never followed.
 pub fn collect(dir: &Path) -> Result<Vec<String>> {
     Ok(scan(&Dir::open(dir)?)?.1)
 }
 
-/// `(directories, files)` under `root`, each sorted.
 fn scan(root: &Dir) -> Result<(Vec<String>, Vec<String>)> {
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     scan_at(root, "", 0, &mut dirs, &mut files)?;
@@ -712,7 +573,6 @@ pub fn missing_required(files: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Changes whenever a file is rewritten or replaced.
 type Stamp = (u64, i64, i64, i64, i64, u64);
 
 fn stamp(m: &fs::Metadata) -> Stamp {
@@ -734,21 +594,15 @@ fn stamps(src: &Dir) -> Result<BTreeMap<String, Stamp>> {
     Ok(out)
 }
 
-/// The source as read: directory entries, and each file with its bytes.
 struct Snapshot {
     dirs: Vec<DirEntry>,
     files: Vec<(FileEntry, Vec<u8>)>,
 }
 
-/// Copy `source` into `payload/files` and write the manifest. Returns the
-/// manifest and the exact bytes written for it.
 pub fn capture(source: &Path, payload: &Path, instance: &str) -> Result<(Manifest, Vec<u8>)> {
     capture_with(source, payload, instance, &|| {})
 }
 
-/// The whole source is read into memory under PBS's config locks, re-stamped
-/// and the locks released before anything is written, so PBS is held up only
-/// for the reads. A read that raced a change is retried once, then refused.
 fn capture_with(
     source: &Path,
     payload: &Path,
@@ -846,16 +700,6 @@ fn read_once(src: &Dir) -> Result<(Snapshot, BTreeMap<String, Stamp>)> {
     Ok((Snapshot { dirs, files }, before))
 }
 
-/// PBS rewrites each config file by atomic rename while holding an exclusive
-/// `flock(2)` on its `.lck`/`.lock` sibling: `pbs_config::open_backup_lockfile`
-/// calls `proxmox_sys::fs::open_file_locked`, whose `lock_file` uses
-/// `nix::fcntl::flock`, with a 10 s default timeout. `File::try_lock_shared`
-/// is the same `flock`. Holding all of them shared gives a view consistent
-/// across files (`user.cfg` with `token.shadow`). They are taken
-/// non-blocking and all-or-nothing, so this never waits while holding one
-/// and cannot deadlock with PBS, whose writers wait out the reads inside
-/// that timeout. Missing lock files are not created: a root-owned one would
-/// lock PBS out.
 fn hold_locks(src: &Dir) -> Result<Vec<File>> {
     let names: Vec<String> = src
         .names()?
@@ -883,9 +727,6 @@ fn hold_locks(src: &Dir) -> Result<Vec<File>> {
     bail!("PBS kept its config locked; try again")
 }
 
-/// Make the payload root-only: it holds token hashes and the ticket signing
-/// key. Modes are set through fds, never through a symlink. Returns a
-/// warning when the target ignores modes (CIFS does).
 pub fn lock_down(payload: &Path) -> Result<Option<String>> {
     let root = Dir::open(payload)?;
     let mut loose = Vec::new();
@@ -926,8 +767,6 @@ fn chmod_checked(f: &File, mode: u32, rel: &str, loose: &mut Vec<String>) -> Res
     Ok(())
 }
 
-/// Check `dir` holds exactly what `manifest` recorded, and that what it holds
-/// is a server that would come back with its datastores and working tokens.
 pub fn verify(dir: &Path, manifest: &Manifest) -> Verification {
     let mut v = Verification::default();
     let root = match Dir::open(dir) {
@@ -968,9 +807,6 @@ pub fn verify(dir: &Path, manifest: &Manifest) -> Verification {
     v
 }
 
-/// Owner and mode of every restored file and directory against the
-/// manifest. A restore never changes the owner of a directory that already
-/// existed, so a directory's owner is checked only if it is in `created`.
 pub fn verify_meta(dir: &Path, manifest: &Manifest, created: &[String]) -> Vec<String> {
     let root = match Dir::open(dir) {
         Ok(r) => r,
@@ -1003,7 +839,6 @@ pub fn verify_meta(dir: &Path, manifest: &Manifest, created: &[String]) -> Vec<S
     problems
 }
 
-/// Ids of the `<kind>: <id>` section headers in a PBS section-config file.
 fn section_ids(text: &str, kind: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.strip_prefix(kind)?.strip_prefix(':'))
@@ -1012,16 +847,7 @@ fn section_ids(text: &str, kind: &str) -> Vec<String> {
         .collect()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Restore
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(copy)]
-#[orca(
-    description = "How far a restore got, recorded in its marker before each step it cannot take back unannounced."
-)]
-#[derive(PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[orca::object(copy, partial_eq, rename_all = "snake_case")]
 enum Phase {
     #[orca(description = "Originals untouched; temp files and created directories may exist.")]
     Staging,
@@ -1031,31 +857,26 @@ enum Phase {
     RollingBack,
 }
 
-#[orca_struct]
-#[orca(
-    description = "`.orca-swap-<tag>` at the config root, written before anything else and removed last. Updated by writing `<marker>.next` and renaming it over the marker, so a crash leaves the old or the new state, never a torn one."
-)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(rename_all = "camelCase")]
 struct SwapMarker {
     phase: Phase,
     files: Vec<MarkedFile>,
     created_dirs: Vec<String>,
     #[orca(description = "Whether recorded owners are applied, as the restore was asked.")]
-    #[serde(default)]
+    #[orca(default)]
     owners: bool,
     #[orca(
         description = "What the restore wrote from. Recovery re-reads the manifest from this slot rather than trusting the copy here."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     manifest: Option<Manifest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     slot_payload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     slot_checksum: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 struct MarkedFile {
     path: String,
     had_prev: bool,
@@ -1067,22 +888,11 @@ struct Staged {
     name: String,
     tmp: String,
     prev: Option<String>,
-    /// The original is out of place, held only by `prev`.
     displaced: bool,
 }
 
 type Rename<'a> = &'a dyn Fn(&Dir, &str, &str) -> io::Result<()>;
 
-/// Write the captured directories and files into `dest`, which must already
-/// exist, with their recorded modes and, with `owners`, their uid/gid (the
-/// proxy runs as `backup` and cannot read a root-owned `authkey.pub`).
-/// Ownership is applied to files and to directories this creates; an
-/// existing directory keeps its owner. Returns the directories created.
-///
-/// Every file is checked against the manifest as it is staged, all are
-/// fsynced before any is replaced, and the replaced files are hard-linked
-/// aside; on any reported error the swap is rolled back. A crash leaves a
-/// marker that [`recover`] settles.
 pub fn materialize(
     payload: &Path,
     dest: &Path,
@@ -1103,14 +913,11 @@ struct Work<'a> {
     slot_checksum: String,
     owners: bool,
     phase: Phase,
-    /// The phase the marker on disk holds.
     recorded: Phase,
     created: Vec<String>,
     staged: Vec<Staged>,
     marker: Option<String>,
     failures: Vec<String>,
-    /// The rollback could not be recorded, so the tree is left for
-    /// [`recover`] untouched.
     stranded: bool,
 }
 
@@ -1226,8 +1033,6 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Each directory is recorded in the marker before it is created, so a
-    /// crash never leaves one that recovery does not know to remove.
     fn make_dirs(&mut self, manifest: &Manifest) -> Result<()> {
         let mut dirs: Vec<&DirEntry> = manifest.dirs.iter().collect();
         dirs.sort_by_key(|d| d.path.matches('/').count());
@@ -1295,10 +1100,6 @@ impl Work<'_> {
         self.sync_dirs()
     }
 
-    /// The marker turns to [`Phase::RollingBack`] before the first file is
-    /// put back, so recovery after a crash here can only roll back. If that
-    /// cannot be recorded nothing is put back: a `finish` over a marker
-    /// still saying [`Phase::Swapping`] would leave the put-back files old.
     fn swap(&mut self, rename: Rename) -> Result<()> {
         for i in 0..self.staged.len() {
             let s = &self.staged[i];
@@ -1308,8 +1109,6 @@ impl Work<'_> {
                 if let Err(m) = self.write_marker() {
                     self.phase = self.recorded;
                     self.stranded = true;
-                    // The rename can land before the fsync fails, and
-                    // recovery goes by what the marker on disk says.
                     let actions = if self.recorded == Phase::RollingBack {
                         "action rollback; the marker already records the rollback"
                     } else {
@@ -1342,8 +1141,6 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// Drop the marker first: from then on the restored files are the
-    /// consistent state and the set-aside originals are disposable.
     fn finish(&mut self) -> Result<()> {
         self.sync_dirs()?;
         if let Some(m) = self.marker.take() {
@@ -1361,7 +1158,6 @@ impl Work<'_> {
         self.sync_dirs()
     }
 
-    /// Clean up after a reported error. Returns what could not be undone.
     fn undo(&mut self) -> Vec<String> {
         if self.stranded {
             return Vec::new();
@@ -1384,7 +1180,6 @@ impl Work<'_> {
             }
         }
         for d in self.created.iter().rev() {
-            // A directory is recorded before it is made, so it may not exist.
             let removed = parent_of(&self.root, d).and_then(|(p, n)| {
                 match p.rmdir(n) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1396,7 +1191,6 @@ impl Work<'_> {
                 left.push(format!("could not remove created directory {d}: {e:#}"));
             }
         }
-        // The marker goes only once the rollback is durable.
         if let Err(e) = self.sync_dirs() {
             left.push(format!("fsync after rollback: {e:#}"));
         }
@@ -1420,8 +1214,6 @@ impl Work<'_> {
     }
 }
 
-/// Each directory's recorded mode, and its owner too if the restore created
-/// it and applies owners.
 fn apply_dir_meta(root: &Dir, manifest: &Manifest, created: &[String], owners: bool) -> Result<()> {
     for d in &manifest.dirs {
         let owner = (owners && created.contains(&d.path)).then_some((d.uid, d.gid));
@@ -1431,7 +1223,6 @@ fn apply_dir_meta(root: &Dir, manifest: &Manifest, created: &[String], owners: b
     Ok(())
 }
 
-/// A file a restore leaves behind while it runs.
 #[derive(Debug, Clone)]
 struct Left {
     dir: String,
@@ -1444,7 +1235,6 @@ impl Left {
         join_rel(&self.dir, &self.name)
     }
 
-    /// The tag of a temp file or set-aside original, and the file it shadows.
     fn shadowing(&self) -> Option<(&str, &str)> {
         let (base, tag) = self
             .name
@@ -1453,7 +1243,6 @@ impl Left {
         Some((base.strip_prefix('.').unwrap_or(base), tag))
     }
 
-    /// A swap marker's tag; markers count only at the config root.
     fn marker_tag(&self) -> Option<&str> {
         if !self.dir.is_empty() || self.name.ends_with(NEXT_SUFFIX) {
             return None;
@@ -1466,8 +1255,6 @@ fn is_leftover(name: &str) -> bool {
     name.contains(TEMP_MARK) || name.contains(PREV_MARK) || name.starts_with(SWAP_MARK)
 }
 
-/// Temp files, set-aside originals and swap markers under `root`, found by
-/// name and classified without being opened.
 fn leftovers(root: &Dir) -> Result<Vec<Left>> {
     let mut out = Vec::new();
     leftovers_at(root, "", 0, &mut out)?;
@@ -1493,8 +1280,6 @@ fn leftovers_at(dir: &Dir, rel_dir: &str, depth: usize, out: &mut Vec<Left>) -> 
     Ok(())
 }
 
-/// One step of settling an interrupted restore. `dir` is relative to the
-/// config dir and `name` a single component, so no step acts through a path.
 #[derive(Debug, Clone, PartialEq)]
 enum Op {
     Rename {
@@ -1502,10 +1287,6 @@ enum Op {
         from: String,
         to: String,
     },
-    /// Install `file`'s verified bytes as `to`: `from` is read and hashed,
-    /// and what was hashed is written to `staging`, a file this step creates
-    /// exclusively, which is then renamed into place. Nothing swapped in at
-    /// `from` after the check can reach `to`.
     Install {
         dir: String,
         from: String,
@@ -1527,8 +1308,6 @@ enum Op {
         dir: String,
         name: String,
     },
-    /// Changes nothing; tells the operator what recovery cannot prove is
-    /// safe to remove.
     Keep {
         dir: String,
         name: String,
@@ -1580,7 +1359,6 @@ impl Op {
         }
     }
 
-    /// An install's source bytes, refused unless they hash to the backup.
     fn verified_bytes(&self, root: &Dir) -> Result<Option<Vec<u8>>> {
         let Op::Install {
             dir, from, file, ..
@@ -1650,24 +1428,13 @@ fn unlink(dir: &str, name: impl Into<String>) -> Op {
     }
 }
 
-/// The restore a `finish` completes, for verifying the result once its
-/// steps are done.
 struct Finishing {
     manifest: Manifest,
-    /// The canonical slot payload the marker names.
     slot: PathBuf,
-    /// Directories the marker says the restore created that the backup
-    /// holds; checked for owner, never chowned.
     created: Vec<String>,
     owners: bool,
 }
 
-/// The manifest a `finish` may act on. The marker sits in a volume the
-/// container can write, so it is only a pointer: the manifest comes from the
-/// backup slot it names, which must lie in a backup store outside
-/// `untrusted` (where the container could build a self-consistent fake
-/// slot), still verify, belong to `instance`, and match what the marker
-/// recorded at restore time byte for byte.
 fn finishing_manifest(
     marker: &SwapMarker,
     name: &str,
@@ -1704,8 +1471,6 @@ fn finishing_manifest(
     Ok((manifest, slot))
 }
 
-/// `finish` acts only on the backup the operator names, and only if it is
-/// the one the marker records.
 fn match_payload(slot: &Path, payload: Option<&str>) -> Result<()> {
     let Some(payload) = payload else {
         bail!(
@@ -1723,20 +1488,6 @@ fn match_payload(slot: &Path, payload: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// The steps that settle every interrupted restore of `instance` in `dest`.
-/// `untrusted` is docker's data root: its volumes and overlay layers are all
-/// container-writable, so a backup slot under it is never trusted.
-///
-/// A marker in [`Phase::Swapping`] can be finished (staged files moved into
-/// place) or rolled back (originals put back). [`Phase::Staging`] and
-/// [`Phase::RollingBack`] can only be rolled back. Leftovers whose tag has no
-/// marker belong to no live operation and are removed either way. Created
-/// directories are removed on rollback once empty. `finish` takes one marker
-/// at most and installs only bytes that hash to the verified backup.
-///
-/// The marker is in the container-writable volume, so rollback acts only on
-/// names carrying the marker's tag: it never removes a live file on the
-/// marker's word alone.
 fn recovery(
     dest: &Path,
     instance: &str,
@@ -1826,8 +1577,6 @@ fn recovery(
                     ops.push(unlink(dir, prev));
                 }
             } else if tmp_left {
-                // Never swapped: the original is in place and `prev` is a
-                // second link to it.
                 ops.push(unlink(dir, tmp));
                 if prev_kind.is_some() {
                     ops.push(unlink(dir, prev));
@@ -1839,8 +1588,6 @@ fn recovery(
                         join_rel(dir, &prev)
                     );
                 }
-                // Renaming a link onto another link to the same inode does
-                // nothing, so an original already back is just unlinked.
                 let d = open_dir(&root, dir)?;
                 let same = match (d.stat(&prev)?, d.stat(name)?) {
                     (Some((_, a)), Some((_, b))) => a == b,
@@ -1865,8 +1612,6 @@ fn recovery(
                 });
             }
         }
-        // Leftovers of this tag the file list does not cover: temp files
-        // and links from a restore that was still staging.
         for o in &left {
             let listed = o.shadowing().is_some_and(|(base, t)| {
                 t == tag && m.files.iter().any(|f| f.path == join_rel(&o.dir, base))
@@ -1876,8 +1621,6 @@ fn recovery(
             }
         }
         if let Some(fin) = &finishing {
-            // Owners of directories were set when they were created, before
-            // the swap; only modes are re-applied here.
             for d in &fin.manifest.dirs {
                 let (dir, name) = split_rel(&d.path);
                 let current = open_dir(&root, &d.path)
@@ -1916,15 +1659,10 @@ fn recovery(
 #[derive(Debug)]
 struct Recovered {
     steps: Vec<String>,
-    /// The backup a finish completed from.
     slot: Option<String>,
-    /// Of the finished restore; `None` after a rollback.
     verification: Option<Verification>,
 }
 
-/// Apply [`recovery`] and fsync what it touched. A `finish` then verifies
-/// the restored config as a restore does.
-/// `payload` is required for a finish and must be the marker's slot.
 fn recover(
     dest: &Path,
     instance: &str,
@@ -1936,8 +1674,6 @@ fn recover(
     if let Some(f) = &finishing {
         match_payload(&f.slot, payload)?;
     }
-    // Every staged file is checked before anything changes, so a mismatch
-    // leaves the restore as it was and rollback still has every original.
     for op in &ops {
         op.verified_bytes(&root)?;
     }
@@ -1981,13 +1717,6 @@ fn recover(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Container state
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Why `volume` (whose data lives at `data_dir`) may be in use, read from
-/// docker's on-disk container state. Fails closed: state that cannot be read
-/// or parsed counts as in use.
 fn volume_users(containers_dir: &Path, volume: &str, data_dir: &Path) -> Result<Vec<String>> {
     let entries = fs::read_dir(containers_dir).with_context(|| {
         format!(
@@ -2040,18 +1769,11 @@ fn volume_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_VOLUME_ROOT))
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// The kind
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// The backup KIND over one docker volume root.
 pub struct PbsConfigKind {
     volume_root: PathBuf,
 }
 
 impl PbsConfigKind {
-    /// `ORCA_PBS_VOLUME_ROOT` overrides the docker default, for a relocated
-    /// docker data root.
     pub fn from_env() -> Self {
         Self::at(volume_root())
     }
@@ -2062,7 +1784,6 @@ impl PbsConfigKind {
         }
     }
 
-    /// Refuses an instance name that is not a plain path component.
     pub fn config_dir(&self, instance: &str) -> Result<PathBuf> {
         crate::validate_instance(instance)?;
         Ok(self
@@ -2071,8 +1792,6 @@ impl PbsConfigKind {
             .join("_data"))
     }
 
-    /// Docker's data root, holding `volumes/`, `containers/` and the image
-    /// layers; all of it is writable from some container.
     fn data_root(&self) -> &Path {
         self.volume_root.parent().unwrap_or(&self.volume_root)
     }
@@ -2094,7 +1813,6 @@ impl PbsConfigKind {
         Ok(())
     }
 
-    /// Instances whose config volume holds a PBS server identity.
     pub fn find(&self) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.volume_root) {
             Ok(e) => e,
@@ -2202,9 +1920,6 @@ impl BackupKindPlugin for PbsConfigKind {
             .map_err(|e| format!("{e:#}"))
     }
 
-    /// Needs the container stopped. Verifies the capture, replaces the files
-    /// it holds in the live config volume, then verifies contents, owners and
-    /// modes. Files the capture does not hold are left in place.
     fn restore(&self, payload_dir: &Path, instance: &str) -> Result<(), String> {
         let v = self
             .restore_from(payload_dir, instance)
@@ -2224,7 +1939,6 @@ pub fn backend_def() -> BackendDef {
     backup_kind_backend_def(KIND, BACKUP_PREFIX)
 }
 
-/// Dispatcher for `pbs.__backup_pbs_config.*`; `None` for anything else.
 pub fn dispatcher(tool: &str, args: Value) -> Option<Result<Value, Value>> {
     let op = tool
         .strip_prefix(BACKUP_PREFIX)
@@ -2232,96 +1946,7 @@ pub fn dispatcher(tool: &str, args: Value) -> Option<Result<Value, Value>> {
     Some(dispatch_kind_op(&PbsConfigKind::from_env(), op, args))
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.config_backup.detail
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigBackupDetailArgs {
-    #[orca(description = "Only this instance. Default: every one found on this host.")]
-    #[arg(long)]
-    #[serde(default)]
-    pub instance: Option<String>,
-}
-
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceFiles {
-    pub instance: String,
-    pub source: String,
-    #[orca(description = "What a backup would capture.")]
-    pub files: Vec<String>,
-    #[orca(description = "Required files absent from the source; a backup refuses until fixed.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missing_required: Vec<String>,
-    #[orca(description = "Name and payload of the `schedule` config row that runs the backup.")]
-    pub schedule_name: String,
-    pub schedule: Value,
-    #[orca(description = "The CLI line that writes the schedule row.")]
-    pub apply_schedule: String,
-}
-
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigBackupDetailOutput {
-    pub kind: String,
-    pub instances: Vec<InstanceFiles>,
-    #[orca(
-        description = "The retention to set on the target receiving this kind: orca prunes by the target's retention, not the kind's."
-    )]
-    pub retention: Retention,
-}
-
-#[orca_tool(
-    id = "01a267d5-278d-7fec-aa47-75f8cea9c269",
-    domain = "pbs",
-    verb = "config_backup.detail",
-    role = "read",
-    description = "The file set each PBS instance on this host would back up, and the schedule row and retention that run it."
-)]
-pub async fn pbs_config_backup_detail(
-    args: ConfigBackupDetailArgs,
-    _ctx: &ToolCtx,
-) -> Result<ConfigBackupDetailOutput> {
-    config_backup_detail(&PbsConfigKind::from_env(), args.instance.as_deref())
-}
-
-fn config_backup_detail(
-    kind: &PbsConfigKind,
-    instance: Option<&str>,
-) -> Result<ConfigBackupDetailOutput> {
-    let instances = match instance {
-        Some(i) => vec![i.to_string()],
-        None => kind.find()?,
-    };
-    let mut out = Vec::with_capacity(instances.len());
-    for i in instances {
-        let source = kind.config_dir(&i)?;
-        let files = collect(&source)?;
-        out.push(InstanceFiles {
-            missing_required: missing_required(&files),
-            source: source.display().to_string(),
-            schedule_name: schedule_name(&i),
-            schedule: schedule_row(&i),
-            apply_schedule: apply_schedule(&i),
-            instance: i,
-            files,
-        });
-    }
-    Ok(ConfigBackupDetailOutput {
-        kind: KIND.to_string(),
-        instances: out,
-        retention: retention(),
-    })
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.config_restore
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct ConfigRestoreArgs {
     #[orca(description = "A `pbs-config` backup's payload directory (`path` in `backup.list`).")]
     #[arg(long)]
@@ -2329,37 +1954,26 @@ pub struct ConfigRestoreArgs {
     #[orca(description = "Scratch directory to restore into. Must not exist; it is created.")]
     #[arg(long)]
     pub dest: String,
-    #[orca(
-        description = "Apply the change. Without it the verb verifies the backup and returns its plan."
-    )]
-    #[arg(long)]
-    #[serde(default)]
+    #[arg(skip)]
+    #[orca(skip)]
     pub execute: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct ConfigRestoreOutput {
     pub dry_run: bool,
     pub dest: String,
     #[orca(description = "Of the backup itself on a dry run; of the restored copy on execute.")]
     pub verification: Verification,
     #[orca(description = "Why execute would refuse.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub blockers: Vec<String>,
     #[orca(description = "What the backup checksum this restore checked does and does not prove.")]
     pub integrity: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub plan: Option<ExecutionPlan>,
 }
 
-/// Resolve `payload` and require it to be a `pbs-config` slot inside a
-/// backup store: `<root>/pbs-config/<instance>/<id>/payload`, where `<root>`
-/// holds the store's stage lock and the slot its manifest, both regular
-/// files. For `pbs.config_restore` this only catches an admin pointing at
-/// the wrong directory. Recovery also uses it on a path read from the
-/// container-writable marker; there it is one check of several, and the
-/// boundary is the exclusion of docker's data root in `finishing_manifest`.
 fn store_payload(payload: &str) -> Result<PathBuf> {
     let p = fs::canonicalize(payload).with_context(|| format!("resolve {payload}"))?;
     let refuse = || anyhow!("{payload} is not a {KIND} backup payload inside a backup store");
@@ -2384,18 +1998,23 @@ fn store_payload(payload: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278d-79cd-b0e9-9074b18d9599",
     description = "Restore a `pbs-config` backup into a new scratch directory and verify the copy: every file's checksum, the datastores it defines and its API tokens. Dry-run by default.",
     domain = "pbs",
     verb = "config_restore",
     role = "admin",
-    execute_gated = false
+    core_planned = false,
+    dry_run_aware = true
 )]
 pub async fn pbs_config_restore(
     args: ConfigRestoreArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRestoreOutput> {
+    let args = ConfigRestoreArgs {
+        execute: !ctx.dry_run(),
+        ..args
+    };
     require_admin("pbs.config_restore", ctx)?;
     config_restore(&args, ctx.relay_caller().as_ref())
 }
@@ -2469,12 +2088,7 @@ fn config_restore(
     })
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.config_recover
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(args)]
 pub struct ConfigRecoverArgs {
     #[orca(description = "Instance whose live config volume an interrupted restore left behind.")]
     #[arg(long)]
@@ -2486,16 +2100,14 @@ pub struct ConfigRecoverArgs {
         description = "For `finish`: the backup payload the interrupted restore used, as the dry run reports it. Must match the one its marker records."
     )]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub payload: Option<String>,
-    #[orca(description = "Apply the change. Without it the verb lists the steps.")]
-    #[arg(long)]
-    #[serde(default)]
+    #[arg(skip)]
+    #[orca(skip)]
     pub execute: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct ConfigRecoverOutput {
     pub dry_run: bool,
     #[orca(description = "Planned on a dry run; applied on execute.")]
@@ -2503,27 +2115,32 @@ pub struct ConfigRecoverOutput {
     #[orca(
         description = "For `finish`: the backup payload the marker records, which `--payload` must name."
     )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub slot: Option<String>,
     #[orca(description = "The finished config's verification, as a restore reports it.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub verification: Option<Verification>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub plan: Option<ExecutionPlan>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a267d5-278d-7796-a198-690f7d1217c6",
     description = "Settle a live-volume restore that was interrupted: roll it back to the originals or finish it. Needs the container stopped. Dry-run by default.",
     domain = "pbs",
     verb = "config_recover",
     role = "admin",
-    execute_gated = false
+    core_planned = false,
+    dry_run_aware = true
 )]
 pub async fn pbs_config_recover(
     args: ConfigRecoverArgs,
     ctx: &ToolCtx,
 ) -> Result<ConfigRecoverOutput> {
+    let args = ConfigRecoverArgs {
+        execute: !ctx.dry_run(),
+        ..args
+    };
     require_admin("pbs.config_recover", ctx)?;
     config_recover(
         &PbsConfigKind::from_env(),
@@ -2592,7 +2209,6 @@ mod tests {
     const USER_CFG: &str = "user: root@pam\n\tenable true\n\ntoken: root@pam!orca\n\tenable true\n";
     const DATASTORE_CFG: &str = "datastore: willow-primary\n\tpath /mnt/datastore/primary\n\ndatastore: offsite\n\tpath /mnt/datastore/offsite\n";
 
-    /// A config dir shaped like the live willow listing, contents invented.
     fn seed(dir: &Path) {
         let live = include_str!("../tests/fixtures/etc_proxmox_backup.ls");
         for name in live
@@ -2613,7 +2229,6 @@ mod tests {
         fs::set_permissions(dir.join("authkey.key"), fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    /// `<tmp>/volumes/<instance>-config/_data` beside an empty `containers/`.
     fn host(instance: &str) -> (tempfile::TempDir, PbsConfigKind, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let live = tmp.path().join(format!("volumes/{instance}-config/_data"));
@@ -2658,7 +2273,6 @@ mod tests {
             .collect()
     }
 
-    /// `<tmp>/slot/payload`, as the store lays a slot out.
     fn slotted() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let payload = tmp.path().join("slot/payload");
@@ -2666,7 +2280,6 @@ mod tests {
         (tmp, payload)
     }
 
-    /// Write the slot record the store commits, carrying `checksum`.
     fn commit(payload: &Path, checksum: Option<&str>) {
         let record = json!({"id": "20261004-031000", "checksum": checksum});
         fs::write(
@@ -2676,7 +2289,6 @@ mod tests {
         .unwrap();
     }
 
-    /// A backup of `kind`'s `pbs` instance, committed with its checksum.
     fn backed_up(kind: &PbsConfigKind) -> (tempfile::TempDir, PathBuf) {
         let (tmp, payload) = slotted();
         let out = kind.backup_into(&payload, "pbs").unwrap();
@@ -2830,8 +2442,6 @@ mod tests {
         };
         for _ in 0..100 {
             let out = tempfile::tempdir().unwrap();
-            // A capture that hit the symlink fails; one that succeeds, or
-            // left a partial copy, must never hold the host's file.
             let _attempt = capture(s, out.path(), "pbs");
             let got = fs::read_to_string(out.path().join("files/acme/accounts"));
             assert_ne!(got.ok().as_deref(), Some("HOST SECRET"));
@@ -2953,20 +2563,6 @@ mod tests {
     }
 
     #[test]
-    fn detail_gives_a_schedule_row_per_instance_that_applies_and_runs_it() {
-        let (_tmp, kind, _) = host("pbs");
-        let out = config_backup_detail(&kind, None).unwrap();
-        assert_eq!(out.retention, Retention::keep_last(10));
-        let i = &out.instances[0];
-        assert!(i.files.contains(&"token.shadow".to_string()));
-        assert!(i.missing_required.is_empty());
-        assert_eq!(
-            i.apply_schedule,
-            r#"orca config upsert schedule pbs-config-backup-pbs '{"args":{"execute":true,"instance":"pbs","kind":"pbs-config"},"cron":"10 3 * * *","job":"backup.run"}' --execute"#
-        );
-    }
-
-    #[test]
     fn backup_locks_the_payload_down_and_notes_orphan_tokens() {
         let (_tmp, kind, live) = host("pbs");
         fs::write(live.join("token.shadow"), "{}").unwrap();
@@ -3013,7 +2609,6 @@ mod tests {
         assert!(checksum.starts_with("sha256:"));
         commit(&payload, Some(checksum));
 
-        // A rebuilt container: fresh identity, no datastores, no tokens, no acme.
         fs::write(live.join("authkey.key"), "fresh\n").unwrap();
         fs::set_permissions(live.join("proxy.key"), fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_file(live.join("datastore.cfg")).unwrap();
@@ -3112,7 +2707,6 @@ mod tests {
         );
     }
 
-    /// A committed backup slot's payload.
     struct Payload {
         _slot: tempfile::TempDir,
         path: PathBuf,
@@ -3124,8 +2718,6 @@ mod tests {
         }
     }
 
-    /// A payload committed to a backup store, and a live dir whose files
-    /// all differ from it.
     fn drifted() -> (tempfile::TempDir, Payload, Manifest) {
         let (store, path) = stored();
         let m = Manifest::read(&path).unwrap();
@@ -3184,8 +2776,6 @@ mod tests {
         fs::write(&bait, "untouched\n").unwrap();
         let rename = |d: &Dir, a: &str, b: &str| d.rename(a, b);
         std::os::unix::fs::symlink(&bait, live.path().join(".user.cfg.orca-restore-T")).unwrap();
-        // The planted name is itself a leftover, so the restore stops before
-        // staging; without it the exclusive no-follow create refuses the name.
         assert!(materialize_with(payload.path(), live.path(), &m, false, "T", &rename).is_err());
         fs::remove_file(live.path().join(".user.cfg.orca-restore-T")).unwrap();
         let root = Dir::open(live.path()).unwrap();
@@ -3216,7 +2806,6 @@ mod tests {
         assert!(all_leftovers(live.path()).is_empty());
     }
 
-    /// Simulate a crash on the third rename: unwinding skips all cleanup.
     fn crash_mid_swap(live: &Path, payload: &Path, m: &Manifest) {
         let calls = std::cell::Cell::new(0);
         let crashing = |d: &Dir, a: &str, b: &str| {
@@ -3275,7 +2864,6 @@ mod tests {
         assert_eq!(v.files_checked, m.files.len());
         assert_all(live.path(), &m, captured_text(payload.path()));
         assert_eq!(mode(&live.path().join("acme")), 0o750);
-        // Installed from a copy recovery wrote, never the staged inode.
         assert_ne!(
             fs::metadata(live.path().join("authkey.key")).unwrap().ino(),
             staged
@@ -3384,7 +2972,6 @@ mod tests {
         let err = format!("{:#}", recover(l, "pbs", l, true, None).unwrap_err());
         assert!(err.contains("cannot be verified"), "{err}");
 
-        // A self-consistent slot the container built inside its own volume.
         let fake = stored_at(&l.join("acme"));
         let raw = fs::read(fake.join(MANIFEST)).unwrap();
         rewrite_marker(l, |marker| {
@@ -3487,7 +3074,6 @@ mod tests {
         container(tmp.path(), "abc", pbs_state(false));
         for bad in ["../pbs", "..", "a/b", "", ".pbs", "-pbs", "pbs\0", "p b"] {
             assert!(kind.config_dir(bad).is_err(), "{bad:?}");
-            assert!(config_backup_detail(&kind, Some(bad)).is_err(), "{bad:?}");
             let payload = tempfile::tempdir().unwrap();
             assert!(kind.backup(payload.path(), bad).is_err(), "{bad:?}");
             assert!(kind.restore(payload.path(), bad).is_err(), "{bad:?}");
@@ -3528,8 +3114,6 @@ mod tests {
         let (live, payload, m) = drifted();
         let l = live.path();
         let calls = std::cell::Cell::new(0);
-        // The third rename fails, and a stray `.next` makes the rollback's
-        // marker write fail too.
         let flaky = |d: &Dir, a: &str, b: &str| {
             calls.set(calls.get() + 1);
             if calls.get() == 3 {
@@ -3615,10 +3199,8 @@ mod tests {
     fn device_nodes_and_fifos_are_refused_without_being_opened() {
         let src = tempfile::tempdir().unwrap();
         let pipe = CString::new(src.path().join("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: valid C string.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let root = Dir::open(src.path()).unwrap();
-        // A FIFO opened for reading would block; the O_PATH lookup never opens it.
         let err = root.file("pipe").unwrap_err();
         assert!(err.to_string().contains("not a regular file"), "{err}");
         fs::write(src.path().join("f"), "x").unwrap();
@@ -3817,7 +3399,6 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         seed(src.path());
         let pipe = CString::new(src.path().join("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: valid C string.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let root = Dir::open(src.path()).unwrap();
         assert_eq!(
@@ -3830,7 +3411,6 @@ mod tests {
         assert!(!m.files.iter().any(|f| f.path == "pipe"));
     }
 
-    /// A captured backup laid out as the store writes it.
     fn stored() -> (tempfile::TempDir, PathBuf) {
         let store = tempfile::tempdir().unwrap();
         let payload = stored_at(store.path());

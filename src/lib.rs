@@ -1,54 +1,32 @@
-//! pbs plugin — Proxmox Backup Server.
-//!
-//! Two surfaces: a `ServiceBackend` so the generic `service.*` tools
-//! (deploy/backup/restore/configure/status) drive pbs, and the `pbs.*` verbs
-//! ([`tools`], [`endpoint`]) that manage a running server through its REST API
-//! ([`client`], [`api`]). See orca/docs/PLUGIN-PROGRAM.md.
 #![allow(clippy::disallowed_types)]
 
 pub mod api;
 pub mod client;
 pub mod config_backup;
-pub mod endpoint;
 pub mod enroll;
 pub mod groups;
-pub mod jobs;
+pub mod health;
+pub mod instance;
 pub mod plan;
+pub mod schedule;
+pub mod task;
 pub mod times;
 pub mod tls;
 pub mod tools;
 
-/// Provider name: the tool domain and the secrets-scope prefix.
 pub const PROVIDER: &str = "pbs";
 
 use plugin_toolkit::service::{
     BoxFuture, Mount, Routes, Runtime, ServiceBackend, ServiceError, ServiceStatus, WorkloadSpec,
 };
 
-/// Image published from `docker/Dockerfile` in this repo. Upstream ships PBS for
-/// bare metal / VM only, so we build from Proxmox's own `pbs-no-subscription`
-/// packages rather than depend on a third-party image.
-///
-/// Defaults to the Gitea registry because that is the one every build actually
-/// reaches: CI pushes Gitea and ghcr as separate steps, and the ghcr push has
-/// failed on every merge since #12 (`permission_denied: token does not match
-/// expected scopes` — the org token lacks `write:packages`). Pointing deploys at
-/// ghcr meant `service.deploy` would pull a tag that does not exist.
 const DEFAULT_IMAGE: &str = "gitea.scottkey.me/argyle-labs/pbs";
-/// Tracks the PBS minor series the image is built against.
 const IMAGE_TAG: &str = "4.2";
 
-/// Fully-qualified image reference for the workload.
-///
-/// `ORCA_PBS_IMAGE` overrides it outright (including any tag), so a host that
-/// resolves from a different registry — a public mirror, or an air-gapped copy —
-/// does not need a rebuild. Without the override the default above is used.
 fn image_ref() -> String {
     resolve_image(std::env::var("ORCA_PBS_IMAGE").ok())
 }
 
-/// Pure half of [`image_ref`], so the override is testable without mutating the
-/// process environment (which leaks across parallel tests).
 fn resolve_image(override_value: Option<String>) -> String {
     override_value
         .filter(|v| !v.trim().is_empty())
@@ -60,11 +38,6 @@ const LIB_DIR: &str = "/var/lib/proxmox-backup";
 const LOG_DIR: &str = "/var/log/proxmox-backup";
 const RUN_DIR: &str = "/run/proxmox-backup";
 
-/// Every config file PBS 4.x may keep under [`CONFIG_DIR`] (a trailing `/`
-/// marks a directory). Most only appear once the feature is configured.
-/// Users and their API tokens live in `user.cfg`; token secrets in
-/// `token.shadow`; sync-remote credentials in `remote.cfg`; `authkey.*` and
-/// `proxy.*` are the server identity.
 pub const RESTORE_CRITICAL: &[&str] = &[
     "datastore.cfg",
     "user.cfg",
@@ -98,8 +71,6 @@ pub const RESTORE_CRITICAL: &[&str] = &[
     "proxy.pem",
 ];
 
-/// `^[A-Za-z0-9][A-Za-z0-9_-]{0,max-1}$`: safe as a path component, a
-/// volume name and a PBS user name.
 pub(crate) fn plain_name(s: &str, max: usize) -> bool {
     let mut chars = s.chars();
     (1..=max).contains(&s.len())
@@ -107,7 +78,6 @@ pub(crate) fn plain_name(s: &str, max: usize) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Instance names become a volume name and a path under the volume root.
 pub fn validate_instance(instance: &str) -> plugin_toolkit::prelude::Result<()> {
     if !plain_name(instance, 64) {
         plugin_toolkit::prelude::bail!(
@@ -117,26 +87,18 @@ pub fn validate_instance(instance: &str) -> plugin_toolkit::prelude::Result<()> 
     Ok(())
 }
 
-/// Named volume holding [`CONFIG_DIR`]. For the instance `pbs` this is
-/// `pbs-config`, the volume the live container and the README's `docker run`
-/// use, so a redeploy reattaches the existing config instead of starting empty.
 pub fn config_volume(instance: &str) -> String {
     format!("{instance}-config")
 }
 
-/// Named volume holding [`LOG_DIR`] (`pbs-logs` for instance `pbs`).
 pub fn logs_volume(instance: &str) -> String {
     format!("{instance}-logs")
 }
 
-/// Named volume holding [`LIB_DIR`]: job last-run state, tape inventory and
-/// catalogs, and RRD metrics, all lost on a container recreate without it.
 pub fn lib_volume(instance: &str) -> String {
     format!("{instance}-lib")
 }
 
-/// pbs backend. Holds only the provider name; per-instance endpoint/creds
-/// come from the instance id and `Routes` the generic `service.*` tools hand each op.
 #[derive(Debug, Clone)]
 pub struct PbsBackend {
     provider: &'static str,
@@ -153,9 +115,6 @@ impl ServiceBackend for PbsBackend {
         self.provider
     }
 
-    /// Runtimes pbs can be placed on. `service.deploy` hands the
-    /// `workload_spec` below to a matching deploy target — this backend never
-    /// drives pct/docker itself (that mechanic lives in the deploy-target domain).
     fn runtimes(&self) -> Vec<Runtime> {
         vec![Runtime::Docker, Runtime::Podman, Runtime::Lxc, Runtime::Vm]
     }
@@ -164,19 +123,7 @@ impl ServiceBackend for PbsBackend {
         8007
     }
 
-    /// In-workload paths holding config/data. This is ALL pbs declares for
-    /// backup — the generic pluggable backup (tar for containers/LXC, PBS for
-    /// Proxmox guests when available) snapshots these. No backup/restore code
-    /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
-        // PBS keeps its whole config surface (see `RESTORE_CRITICAL`) under one
-        // directory. `authkey.key` and `proxy.pem` ARE the server identity:
-        // restore them and existing clients keep their trust, lose them and
-        // every PVE host must re-verify a new fingerprint. Datastore *contents*
-        // are deliberately not listed: they are the backups themselves, mounted
-        // in from outside and never captured by these paths. `LIB_DIR` holds
-        // job state and the tape inventory/catalog, which a restored server
-        // otherwise rebuilds from scratch.
         vec![CONFIG_DIR.to_string(), LIB_DIR.to_string()]
     }
 
@@ -193,21 +140,11 @@ impl ServiceBackend for PbsBackend {
                     image: Some(image_ref()),
                     env: Vec::new(),
                     mounts: vec![
-                        // Config + server identity. Named volume rather than a
-                        // host path so recreating the container is lossless.
                         Mount::volume(config_volume(instance), CONFIG_DIR),
                         Mount::volume(lib_volume(instance), LIB_DIR),
                         Mount::volume(logs_volume(instance), LOG_DIR),
-                        // PBS keeps its config-version cache in shared memory
-                        // here and requires tmpfs; on a plain directory the
-                        // server still serves but traffic control never loads.
-                        // The cache is a few KiB; the cap keeps the runtime
-                        // default (half of host RAM) from applying.
                         Mount::tmpfs(RUN_DIR).with_size("16m"),
                     ],
-                    // Datastore mounts are deliberately absent: which paths hold
-                    // backups is per-install, so they are supplied as endpoint
-                    // config and merged by the deploy target, not hardcoded here.
                     ports: vec![format!("{}:8007", routes.publish_port(8007))],
                     loopback_publish: false,
                     ..Default::default()
@@ -225,7 +162,6 @@ impl ServiceBackend for PbsBackend {
         _routes: &'a Routes,
         _config: &'a str,
     ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        // TODO: apply pbs-specific config idempotently.
         Box::pin(async move { Err(ServiceError::unimplemented("pbs.configure")) })
     }
 
@@ -234,10 +170,11 @@ impl ServiceBackend for PbsBackend {
         _instance: &'a str,
         _routes: &'a Routes,
     ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
-        // TODO: real health/diagnostics.
         Box::pin(async move { Err(ServiceError::unimplemented("pbs.status")) })
     }
 }
+
+pub fn link_anchor() {}
 
 #[cfg(test)]
 mod tests {
@@ -268,11 +205,8 @@ mod tests {
             spec.image.as_deref(),
             Some("gitea.scottkey.me/argyle-labs/pbs:4.2")
         );
-        // Falls back to the default port when the endpoint declares no lan_v4 route.
         assert_eq!(spec.ports, vec!["8007:8007".to_string()]);
 
-        // The config volume is what preserves authkey/proxy.pem across a
-        // container recreate — without it every client re-verifies a new cert.
         let cfg = spec
             .mounts
             .iter()
@@ -372,7 +306,6 @@ mod tests {
 
     #[test]
     fn resolve_image_ignores_a_blank_override() {
-        // An unset-but-present env var must not yield a bare ":4.2".
         assert_eq!(
             resolve_image(Some("   ".to_string())),
             "gitea.scottkey.me/argyle-labs/pbs:4.2"

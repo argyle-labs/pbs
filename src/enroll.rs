@@ -1,35 +1,23 @@
-//! `pbs.host.enroll|revoke`: one namespace, user, API token and ACL set per
-//! backup client host, so a host can write and prune only its own backups.
-//!
-//! Enrolment is level-triggered: it reads the live state, reports every
-//! deviation from the desired set as a [`Finding`], and plans only the calls
-//! that close the gap. Re-running on an enrolled host is a no-op.
-//!
-//! Execute acts only on the plan items the caller echoes back (`items`), and
-//! the token secret is never returned: it is written to orca's secrets domain
-//! right after PBS mints it, before any later call runs.
-
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::secrets;
 use plugin_toolkit::serde_json::Value;
 
 use crate::api::{self, AclEntry, Namespace, User};
 use crate::client::{encode, ApiToken, PbsClient};
-use crate::endpoint;
+use crate::instance;
+use plugin_toolkit::contract::account::{
+    AccountDecl, AccountInfo, AccountKind, AccountOutcome, AccountProvider, CreateRequest,
+    DeleteRequest, DetailRequest, ListRequest,
+};
+use plugin_toolkit::contract::BoxFuture;
 use crate::plan::{self, ApiCall, Change, Step};
 
-/// `DatastorePowerUser` is what lets the host prune its own group; with
-/// `DatastoreBackup` alone a client-side `prune` is refused.
 pub const ROLES: [&str; 2] = ["DatastoreBackup", "DatastorePowerUser"];
 const REALM: &str = "pbs";
 const TOKEN_NAME: &str = "backup";
-/// Host names that would collide with an operator or service account.
 const RESERVED: [&str; 3] = ["admin", "root", "orca"];
-/// Prefix of the comment orca puts on users it creates. A user without it was
-/// made by hand and is only taken over with `adopt`.
 pub const MARKER: &str = "orca: backup client for";
 
-/// Everything enrolment derives from `(host, datastore)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
     pub host: String,
@@ -55,8 +43,6 @@ impl Identity {
         })
     }
 
-    /// PBS intersects a token's ACLs with its owning user's, so both carry
-    /// the roles.
     fn auth_ids(&self) -> [&str; 2] {
         [&self.userid, &self.tokenid]
     }
@@ -65,8 +51,6 @@ impl Identity {
         e.ugid_type == "user" && self.auth_ids().contains(&e.ugid.as_str())
     }
 
-    /// An enrol role on `/datastore/<any>/hosts/<host>`: a host enrolled into
-    /// several datastores keeps each grant.
     fn in_scope(&self, e: &AclEntry) -> bool {
         let tail = format!("/hosts/{}", self.host);
         let store_ok = e
@@ -85,14 +69,11 @@ impl Identity {
         format!("/access/users/{}", encode(&self.userid))
     }
 
-    /// Refuse to act on the account behind the endpoint's own token: enrolling
-    /// or revoking it would rewrite or delete the credential orca manages
-    /// PBS with.
     fn check_not_self(&self, c: &PbsClient) -> Result<()> {
         let own_user = c.token_id().split('!').next().unwrap_or_default();
         if own_user == self.userid {
             bail!(
-                "host '{}' maps to {}, the user behind this endpoint's own token; refusing",
+                "host '{}' maps to {}, the user behind this instance's own token; refusing",
                 self.host,
                 self.userid
             );
@@ -101,8 +82,6 @@ impl Identity {
     }
 }
 
-/// Host names become a PBS user name and a namespace component, so they must
-/// satisfy both.
 pub fn validate_host(host: &str) -> Result<()> {
     if !crate::plain_name(host, 32) {
         bail!("invalid host '{host}': must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,31}}$");
@@ -120,9 +99,8 @@ pub fn validate_datastore(store: &str) -> Result<()> {
     api::validate_ns(store).map_err(|_| anyhow!("invalid datastore '{store}'"))
 }
 
-/// Name of the orca secret holding a host's token secret.
-pub fn secret_name(endpoint: &str, host: &str) -> Result<secrets::SecretRef> {
-    endpoint::secret_name(endpoint, &format!("host_{host}_token"))
+pub fn secret_name(instance: &str, host: &str) -> Result<secrets::SecretRef> {
+    secrets::scoped_name(crate::PROVIDER, instance, &format!("host_{host}_token"))
 }
 
 fn is_marked(u: &User) -> bool {
@@ -140,8 +118,7 @@ fn require_managed(id: &Identity, user: Option<&User>, adopt: bool) -> Result<()
     }
 }
 
-#[orca_struct]
-#[derive(PartialEq)]
+#[orca::object(partial_eq)]
 pub struct Finding {
     pub kind: String,
     pub detail: String,
@@ -154,19 +131,12 @@ fn finding(kind: &str, detail: impl Into<String>) -> Finding {
     }
 }
 
-/// Whether the token secret orca holds still authenticates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretState {
-    /// orca holds no secret for this token.
     Missing,
     Valid,
-    /// PBS rejected it: the token was regenerated or recreated elsewhere.
     Rejected,
-    /// The check itself failed; nothing is concluded.
     Unknown,
-    /// Not probed: the token or its user is disabled or expired, and PBS
-    /// answers 401 for an inactive auth id before it looks at the secret
-    /// (`proxmox-auth-api` `http_check_auth`), so a 401 would say nothing.
     Inactive,
 }
 
@@ -178,7 +148,6 @@ pub struct State {
     pub acl_digest: Option<String>,
     pub secret: SecretState,
     pub now: i64,
-    /// Contents of the host namespace, read only when revoke deletes data.
     pub ns_contents: Option<api::NsContents>,
 }
 
@@ -202,9 +171,6 @@ fn acl_put(path: &str, role: &str, auth: &str, delete: bool) -> Value {
     }
 }
 
-/// Echo the `acl.cfg` digest on the first ACL write only: that write changes
-/// the digest, so later writes would be refused if they carried it too. Call
-/// it on the confirmed steps, so the write that carries it is one that runs.
 pub fn stamp_acl_digest(steps: &mut [Step], digest: Option<&str>) {
     let Some(d) = digest else { return };
     let first = steps.iter_mut().find_map(|s| match &mut s.call {
@@ -216,8 +182,6 @@ pub fn stamp_acl_digest(steps: &mut [Step], digest: Option<&str>) {
     }
 }
 
-/// Drift and the steps that remove it. Errors if the user exists but is not
-/// orca-managed and `adopt` is not set.
 pub fn diff_enroll(id: &Identity, st: &State, adopt: bool) -> Result<(Vec<Finding>, Vec<Step>)> {
     let mut findings = Vec::new();
     let mut steps = Vec::new();
@@ -311,8 +275,6 @@ pub fn diff_enroll(id: &Identity, st: &State, adopt: bool) -> Result<(Vec<Findin
                     ));
                     true
                 }
-                // Re-enabling restores the held secret's validity, so it is
-                // never regenerated while inactive; the next run probes it.
                 _ if inactive || user_inactive => {
                     findings.push(finding(
                         "secret-unverified",
@@ -424,8 +386,6 @@ fn revoke_acl(e: &AclEntry) -> Step {
     )
 }
 
-/// Steps that remove the host's access, and its data only if asked. Errors if
-/// the user exists but is not orca-managed and `adopt` is not set.
 pub fn diff_revoke(
     id: &Identity,
     st: &State,
@@ -530,7 +490,6 @@ async fn read_state(
     })
 }
 
-/// The minted secret from a create (`value`) or regenerate (`secret`) reply.
 fn minted_secret(reply: &Value) -> Option<&str> {
     reply
         .get("value")
@@ -538,41 +497,16 @@ fn minted_secret(reply: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.host.enroll
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(default)]
 pub struct HostEnrollArgs {
-    #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[orca(
-        description = "Backup client host name (e.g. `freyr`). `admin`, `root` and `orca` are reserved."
-    )]
-    #[arg(long)]
     pub host: String,
-    #[orca(description = "Datastore the host backs up into.")]
-    #[arg(long)]
     pub datastore: String,
-    #[orca(description = "Take over an existing `<host>@pbs` user orca did not create.")]
-    #[arg(long)]
-    #[serde(default)]
     pub adopt: bool,
-    #[orca(
-        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
-    )]
-    #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
     pub items: Vec<String>,
-    #[arg(long)]
-    #[serde(default)]
     pub execute: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct HostEnrollOutput {
     pub host: String,
     pub datastore: String,
@@ -580,27 +514,10 @@ pub struct HostEnrollOutput {
     pub user_id: String,
     pub token_id: String,
     pub acl_path: String,
-    #[orca(description = "Deviations from the desired set, found before any change.")]
     pub findings: Vec<Finding>,
     pub change: Change,
-    #[orca(description = "orca secret holding the token secret, once one has been stored.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub secret_ref: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a267d5-278f-7c04-bba5-dc0266df6a1a",
-    description = "Enrol a backup client host: namespace `hosts/<host>`, user `<host>@pbs`, token `<host>@pbs!backup`, and DatastoreBackup + DatastorePowerUser on `/datastore/<ds>/hosts/<host>` only. Reports drift; dry-run by default. Execute applies only the `items` echoed from the dry run.",
-    domain = "pbs",
-    verb = "host.enroll",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_host_enroll(args: HostEnrollArgs, ctx: &ToolCtx) -> Result<HostEnrollOutput> {
-    require_admin("pbs.host.enroll", ctx)?;
-    let id = Identity::new(&args.host, &args.datastore)?;
-    let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    enroll(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn enroll(
@@ -608,9 +525,8 @@ async fn enroll(
     c: &PbsClient,
     id: &Identity,
     args: &HostEnrollArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
 ) -> Result<HostEnrollOutput> {
-    const TOOL: &str = "pbs.host.enroll";
+    const TOOL: &str = "pbs.account.create";
     id.check_not_self(c)?;
     let sname = secret_name(ep, &id.host)?;
     let stored = secrets::get(sname.as_str())?.filter(|s| !s.expose_secret().is_empty());
@@ -632,10 +548,9 @@ async fn enroll(
     if !args.execute {
         return Ok(out);
     }
-    require_caller_admin(TOOL, caller)?;
     let (mut steps, notes) = plan::confirm(TOOL, steps, &args.items)?;
     stamp_acl_digest(&mut steps, st.acl_digest.as_deref());
-    let desc = format!("PBS token {} (pbs endpoint '{ep}')", id.tokenid);
+    let desc = format!("PBS token {} (pbs instance '{ep}')", id.tokenid);
     let mut stored_now = false;
     let results = plan::run_with(TOOL, c, &steps, |step, reply| {
         if !step.sensitive_result {
@@ -661,61 +576,21 @@ async fn enroll(
     Ok(out)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pbs.host.revoke
-// ═══════════════════════════════════════════════════════════════════════════
-
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca::object(default)]
 pub struct HostRevokeArgs {
-    #[arg(long)]
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    #[arg(long)]
     pub host: String,
-    #[arg(long)]
     pub datastore: String,
-    #[orca(description = "Also delete namespace `hosts/<host>` and every backup in it.")]
-    #[arg(long)]
-    #[serde(default)]
     pub delete_data: bool,
-    #[orca(description = "Revoke a `<host>@pbs` user orca did not create.")]
-    #[arg(long)]
-    #[serde(default)]
     pub adopt: bool,
-    #[orca(
-        description = "The dry run's change targets to apply (execute only). Comma-separated on the CLI."
-    )]
-    #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
     pub items: Vec<String>,
-    #[arg(long)]
-    #[serde(default)]
     pub execute: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca::object]
 pub struct HostRevokeOutput {
     pub host: String,
     pub change: Change,
-    #[orca(description = "Whether orca's copy of the token secret was removed.")]
     pub secret_removed: bool,
-}
-
-#[orca_tool(
-    id = "01a267d5-278f-7c73-8f60-6d60b541502b",
-    description = "Revoke a host: its ACLs (on any path), token and user. Backups are kept unless `delete_data`. Dry-run by default; execute applies only the `items` echoed from the dry run.",
-    domain = "pbs",
-    verb = "host.revoke",
-    role = "admin",
-    execute_gated = false
-)]
-pub async fn pbs_host_revoke(args: HostRevokeArgs, ctx: &ToolCtx) -> Result<HostRevokeOutput> {
-    require_admin("pbs.host.revoke", ctx)?;
-    let id = Identity::new(&args.host, &args.datastore)?;
-    let (ep, c) = endpoint::connect_named(args.endpoint.as_deref()).await?;
-    revoke(&ep, &c, &id, &args, ctx.relay_caller().as_ref()).await
 }
 
 async fn revoke(
@@ -723,9 +598,8 @@ async fn revoke(
     c: &PbsClient,
     id: &Identity,
     args: &HostRevokeArgs,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
 ) -> Result<HostRevokeOutput> {
-    const TOOL: &str = "pbs.host.revoke";
+    const TOOL: &str = "pbs.account.delete";
     id.check_not_self(c)?;
     let (acls, acl_digest) = api::acls_with_digest(c).await?;
     let namespaces = api::namespaces(c, &id.datastore).await?;
@@ -762,7 +636,6 @@ async fn revoke(
             secret_removed: false,
         });
     }
-    require_caller_admin(TOOL, caller)?;
     plan::refuse_drifted(TOOL, &steps, &args.items)?;
     let (mut steps, dropped) = plan::confirm(TOOL, steps, &args.items)?;
     stamp_acl_digest(&mut steps, st.acl_digest.as_deref());
@@ -777,6 +650,155 @@ async fn revoke(
     })
 }
 
+const ADOPT: &str = "adopt";
+
+pub fn account_identity(account: &str) -> Result<Identity> {
+    let (datastore, host) = account
+        .split_once('/')
+        .ok_or_else(|| anyhow!("pbs account `{account}` is not `<datastore>/<host>`"))?;
+    Identity::new(host, datastore)
+}
+
+fn planned_items(change: &Change) -> Vec<String> {
+    match change {
+        Change::Plan(p) => p.changes.iter().map(|c| c.target.clone()).collect(),
+        Change::Applied(_) => Vec::new(),
+    }
+}
+
+fn outcome<T: Serialize>(executed: bool, out: &T) -> Result<AccountOutcome> {
+    Ok(AccountOutcome {
+        executed,
+        detail: plugin_toolkit::serde_json::to_value(out)?,
+        ..AccountOutcome::default()
+    })
+}
+
+async fn create(req: CreateRequest) -> Result<AccountOutcome> {
+    let id = account_identity(&req.account.account.to_string())?;
+    let (ep, c) = instance::connect_named(None).await?;
+    let mut args = HostEnrollArgs {
+        host: id.host.clone(),
+        datastore: id.datastore.clone(),
+        adopt: req.roles.iter().any(|r| r == ADOPT),
+        ..HostEnrollArgs::default()
+    };
+    let dry = enroll(&ep, &c, &id, &args).await?;
+    if req.dry_run {
+        return outcome(false, &dry);
+    }
+    args.items = planned_items(&dry.change);
+    args.execute = true;
+    outcome(true, &enroll(&ep, &c, &id, &args).await?)
+}
+
+async fn delete(req: DeleteRequest) -> Result<AccountOutcome> {
+    let id = account_identity(&req.account.account.to_string())?;
+    let (ep, c) = instance::connect_named(None).await?;
+    let mut args = HostRevokeArgs {
+        host: id.host.clone(),
+        datastore: id.datastore.clone(),
+        ..HostRevokeArgs::default()
+    };
+    let dry = revoke(&ep, &c, &id, &args).await?;
+    if req.dry_run {
+        return outcome(false, &dry);
+    }
+    args.items = planned_items(&dry.change);
+    args.execute = true;
+    outcome(true, &revoke(&ep, &c, &id, &args).await?)
+}
+
+pub fn enrolled(users: &[User], acls: &[AclEntry]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = users
+        .iter()
+        .filter(|u| is_marked(u))
+        .filter_map(|u| u.userid.strip_suffix(&format!("@{REALM}")))
+        .flat_map(|host| {
+            let tail = format!("/hosts/{host}");
+            acls.iter()
+                .filter_map(move |e| {
+                    e.path
+                        .strip_prefix("/datastore/")
+                        .and_then(|r| r.strip_suffix(&tail))
+                        .map(|ds| (ds.to_string(), host.to_string()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+async fn list(req: ListRequest) -> Result<Vec<AccountInfo>> {
+    if req.kind.is_some_and(|k| k != AccountKind::ServiceToken) {
+        return Ok(Vec::new());
+    }
+    let c = instance::connect(None).await?;
+    let users = api::users(&c).await?;
+    let (acls, _) = api::acls_with_digest(&c).await?;
+    enrolled(&users, &acls)
+        .into_iter()
+        .map(|(ds, host)| {
+            Ok(AccountInfo {
+                unit_id: req.unit_id.clone(),
+                name: format!("{ds}/{host}").parse().map_err(|e: String| anyhow!(e))?,
+                kind: AccountKind::ServiceToken,
+                roles: ROLES.iter().map(|r| (*r).to_string()).collect(),
+                enabled: true,
+                managed: true,
+            })
+        })
+        .collect()
+}
+
+async fn detail(req: DetailRequest) -> Result<Option<AccountInfo>> {
+    let name = req.account.account.to_string();
+    Ok(list(ListRequest {
+        unit_id: req.account.unit_id,
+        kind: None,
+    })
+    .await?
+    .into_iter()
+    .find(|a| a.name.to_string() == name))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PbsAccounts;
+
+impl AccountProvider for PbsAccounts {
+    fn name(&self) -> &str {
+        crate::PROVIDER
+    }
+
+    fn decl(&self) -> BoxFuture<'_, Result<AccountDecl>> {
+        Box::pin(async {
+            Ok(AccountDecl {
+                unit_kinds: vec![crate::PROVIDER.to_string()],
+                account_kinds: vec![AccountKind::ServiceToken],
+                capabilities: Vec::new(),
+            })
+        })
+    }
+
+    fn list(&self, req: ListRequest) -> BoxFuture<'_, Result<Vec<AccountInfo>>> {
+        Box::pin(list(req))
+    }
+
+    fn detail(&self, req: DetailRequest) -> BoxFuture<'_, Result<Option<AccountInfo>>> {
+        Box::pin(detail(req))
+    }
+
+    fn create(&self, req: CreateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
+        Box::pin(create(req))
+    }
+
+    fn delete(&self, req: DeleteRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
+        Box::pin(delete(req))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -788,8 +810,8 @@ mod tests {
     use crate::api::fixtures::*;
     use crate::client::mock::MockTransport;
     use crate::client::Method;
-    use crate::endpoint::test_store::{with_store, Store};
-    use crate::plan::{admin, items};
+    use crate::instance::test_store::{with_store, Store};
+    use crate::plan::items;
 
     const DIGEST: &str = "3f1a9c0b7e2d4a5f6b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c";
 
@@ -1020,9 +1042,6 @@ mod tests {
         assert!(!steps.iter().any(|s| s.action == "regenerate-token"));
     }
 
-    /// Through the real read path: an expired token with a stored secret is
-    /// not probed (PBS would 401 on the inactive id regardless of the
-    /// secret) and gets enable only, never regenerate.
     #[test]
     fn expired_token_is_reactivated_not_regenerated() {
         let store = Rc::new(RefCell::new(Store::default()));
@@ -1149,7 +1168,6 @@ mod tests {
 
     fn enroll_args(host: &str, execute: bool, items: Vec<String>) -> HostEnrollArgs {
         HostEnrollArgs {
-            endpoint: None,
             host: host.into(),
             datastore: "main".into(),
             adopt: false,
@@ -1165,19 +1183,16 @@ mod tests {
     ) -> Result<HostEnrollOutput> {
         let id = Identity::new(&args.host, "main").unwrap();
         let c = m.client();
-        let admin = admin();
         with_store(store, || {
-            crate::endpoint::test_store::rt().block_on(enroll(
+            crate::instance::test_store::rt().block_on(enroll(
                 "willow-pbs",
                 &c,
                 &id,
                 &args,
-                Some(&admin),
             ))
         })
     }
 
-    /// Dry run, then execute echoing every planned item.
     fn plan_then_execute(
         store: &Rc<RefCell<Store>>,
         m: &MockTransport,
@@ -1348,7 +1363,6 @@ mod tests {
         let id = Identity::new("freyr", "main").unwrap();
         let c = m.client();
         let args = HostRevokeArgs {
-            endpoint: None,
             host: "freyr".into(),
             datastore: "main".into(),
             delete_data,
@@ -1356,14 +1370,12 @@ mod tests {
             items,
             execute,
         };
-        let admin = admin();
         with_store(store, || {
-            crate::endpoint::test_store::rt().block_on(revoke(
+            crate::instance::test_store::rt().block_on(revoke(
                 "willow-pbs",
                 &c,
                 &id,
                 &args,
-                Some(&admin),
             ))
         })
     }
@@ -1406,8 +1418,6 @@ mod tests {
         assert!(acl_bodies[1..].iter().all(|b| b.get("digest").is_none()));
     }
 
-    /// Only content-bound (`#`) items refuse; any other stale item is skipped
-    /// and the rest of the confirmed plan runs.
     #[test]
     fn revoke_skips_a_stale_item_without_contents() {
         let store = Rc::new(RefCell::new(Store::default()));
